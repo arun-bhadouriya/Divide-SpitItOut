@@ -18,11 +18,18 @@ public class BalanceService {
 
     public record MemberBalance(String userId, long netCents, BigDecimal netAmount) {}
     public record SimplifiedDebt(String fromUserId, String toUserId, long amountCents, BigDecimal amount) {}
-    public record GroupBalanceReport(
-            String groupId,
+    public record CurrencyBalance(
             String currency,
             List<MemberBalance> balances,
             List<SimplifiedDebt> simplifiedDebts
+    ) {}
+    public record GroupBalanceReport(
+            String groupId,
+            String currency,
+            boolean simplifyDebts,
+            List<MemberBalance> balances,
+            List<SimplifiedDebt> simplifiedDebts,
+            List<CurrencyBalance> currencyBalances
     ) {}
 
     private static class Node {
@@ -37,15 +44,39 @@ public class BalanceService {
     private final GroupRepository groupRepository;
     private final ExpenseRepository expenseRepository;
     private final SettlementRepository settlementRepository;
+    private final SplitService splitService;
 
     public BalanceService(
             GroupRepository groupRepository,
             ExpenseRepository expenseRepository,
-            SettlementRepository settlementRepository
+            SettlementRepository settlementRepository,
+            SplitService splitService
     ) {
         this.groupRepository = groupRepository;
         this.expenseRepository = expenseRepository;
         this.settlementRepository = settlementRepository;
+        this.splitService = splitService;
+    }
+
+    public List<String> collectGroupIds(Group root, boolean includeSubgroups) {
+        List<String> ids = new ArrayList<>();
+        Set<String> visited = new LinkedHashSet<>();
+        Deque<String> queue = new ArrayDeque<>();
+        visited.add(root.getId());
+        queue.add(root.getId());
+
+        while (!queue.isEmpty()) {
+            String currentId = queue.poll();
+            ids.add(currentId);
+            if (includeSubgroups) {
+                for (Group sg : groupRepository.findByParentGroupIdAndArchivedFalseOrderByCreatedAtAsc(currentId)) {
+                    if (visited.add(sg.getId())) {
+                        queue.add(sg.getId());
+                    }
+                }
+            }
+        }
+        return ids;
     }
 
     public List<SimplifiedDebt> simplifyDebts(Map<String, Long> netBalances) {
@@ -87,23 +118,95 @@ public class BalanceService {
         return transactions;
     }
 
+    public List<SimplifiedDebt> computeDirectDebts(
+            List<Expense> expenses,
+            List<Settlement> settlements
+    ) {
+        Map<String, Map<String, Long>> pairLedger = new LinkedHashMap<>();
+
+        for (Expense expense : expenses) {
+            List<Expense.Payer> payers = expense.getPaidBy();
+            if (payers == null || payers.isEmpty()) continue;
+
+            List<BigDecimal> payerWeights = payers.stream()
+                    .map(p -> BigDecimal.valueOf(p.getAmountCents()))
+                    .toList();
+
+            for (Expense.Split split : expense.getSplits()) {
+                long splitCents = split.getAmountCents();
+                if (splitCents <= 0) continue;
+
+                long[] sharesToPayers = splitService.allocateByWeights(splitCents, payerWeights);
+                for (int k = 0; k < payers.size(); k++) {
+                    String payerId = payers.get(k).getUserId();
+                    long owed = sharesToPayers[k];
+                    if (owed > 0 && !split.getUserId().equals(payerId)) {
+                        addPairDebt(pairLedger, split.getUserId(), payerId, owed);
+                    }
+                }
+            }
+        }
+
+        for (Settlement s : settlements) {
+            if (s.getAmountCents() > 0 && !s.getFromUserId().equals(s.getToUserId())) {
+                // Settlement fromUser -> toUser reduces debt fromUser owes toUser
+                addPairDebt(pairLedger, s.getToUserId(), s.getFromUserId(), s.getAmountCents());
+            }
+        }
+
+        List<SimplifiedDebt> result = new ArrayList<>();
+        Set<String> seenPairs = new HashSet<>();
+        for (String u1 : pairLedger.keySet()) {
+            for (String u2 : pairLedger.get(u1).keySet()) {
+                String canonical = u1.compareTo(u2) <= 0 ? u1 + "|" + u2 : u2 + "|" + u1;
+                if (!seenPairs.add(canonical)) continue;
+
+                long u1OwesU2 = pairLedger.getOrDefault(u1, Map.of()).getOrDefault(u2, 0L);
+                long u2OwesU1 = pairLedger.getOrDefault(u2, Map.of()).getOrDefault(u1, 0L);
+                long net = u1OwesU2 - u2OwesU1;
+                if (net > 0) {
+                    result.add(new SimplifiedDebt(u1, u2, net, BigDecimal.valueOf(net, 2)));
+                } else if (net < 0) {
+                    result.add(new SimplifiedDebt(u2, u1, -net, BigDecimal.valueOf(-net, 2)));
+                }
+            }
+        }
+        return result;
+    }
+
+    private void addPairDebt(Map<String, Map<String, Long>> ledger, String from, String to, long amount) {
+        ledger.computeIfAbsent(from, k -> new LinkedHashMap<>())
+                .merge(to, amount, Long::sum);
+    }
+
     public GroupBalanceReport calculateGroupBalances(String groupId, boolean includeSubgroups) {
         Group group = groupRepository.findById(groupId)
+                .filter(g -> !g.isArchived())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "GROUP_NOT_FOUND", "Group not found"));
 
-        List<String> groupIds = new ArrayList<>();
-        groupIds.add(group.getId());
-        if (includeSubgroups) {
-            groupRepository.findByParentGroupIdAndArchivedFalseOrderByCreatedAtAsc(group.getId())
-                    .forEach(sg -> groupIds.add(sg.getId()));
-        }
+        String primaryCurrency = group.getCurrency() != null
+                ? group.getCurrency().toUpperCase(Locale.ROOT)
+                : "USD";
 
-        Map<String, Long> netMap = new LinkedHashMap<>();
+        List<String> groupIds = collectGroupIds(group, includeSubgroups);
+
+        Map<String, Map<String, Long>> netByCurrency = new LinkedHashMap<>();
+        Map<String, List<Expense>> expensesByCurrency = new LinkedHashMap<>();
+        Map<String, List<Settlement>> settlementsByCurrency = new LinkedHashMap<>();
+
+        Map<String, Long> primaryNet = new LinkedHashMap<>();
         for (Group.Member m : group.getMembers()) {
-            netMap.put(m.getUserId(), 0L);
+            primaryNet.put(m.getUserId(), 0L);
         }
+        netByCurrency.put(primaryCurrency, primaryNet);
 
         for (Expense expense : expenseRepository.findByGroupIdInAndDeletedFalse(groupIds)) {
+            String curr = expense.getCurrency() != null
+                    ? expense.getCurrency().toUpperCase(Locale.ROOT)
+                    : primaryCurrency;
+            expensesByCurrency.computeIfAbsent(curr, k -> new ArrayList<>()).add(expense);
+            Map<String, Long> netMap = netByCurrency.computeIfAbsent(curr, k -> new LinkedHashMap<>());
+
             for (Expense.Payer payer : expense.getPaidBy()) {
                 netMap.merge(payer.getUserId(), payer.getAmountCents(), Long::sum);
             }
@@ -113,19 +216,51 @@ public class BalanceService {
         }
 
         for (Settlement settlement : settlementRepository.findByGroupIdIn(groupIds)) {
+            String curr = settlement.getCurrency() != null
+                    ? settlement.getCurrency().toUpperCase(Locale.ROOT)
+                    : primaryCurrency;
+            settlementsByCurrency.computeIfAbsent(curr, k -> new ArrayList<>()).add(settlement);
+            Map<String, Long> netMap = netByCurrency.computeIfAbsent(curr, k -> new LinkedHashMap<>());
+
             netMap.merge(settlement.getFromUserId(), settlement.getAmountCents(), Long::sum);
             netMap.merge(settlement.getToUserId(), -settlement.getAmountCents(), Long::sum);
         }
 
-        List<MemberBalance> balances = netMap.entrySet().stream()
-                .map(e -> new MemberBalance(e.getKey(), e.getValue(), BigDecimal.valueOf(e.getValue(), 2)))
-                .toList();
+        List<CurrencyBalance> currencyBalances = new ArrayList<>();
+        CurrencyBalance primaryReport = null;
+
+        for (Map.Entry<String, Map<String, Long>> entry : netByCurrency.entrySet()) {
+            String curr = entry.getKey();
+            Map<String, Long> netMap = entry.getValue();
+            List<MemberBalance> balances = netMap.entrySet().stream()
+                    .map(e -> new MemberBalance(e.getKey(), e.getValue(), BigDecimal.valueOf(e.getValue(), 2)))
+                    .toList();
+
+            List<SimplifiedDebt> debts = group.isSimplifyDebts()
+                    ? simplifyDebts(netMap)
+                    : computeDirectDebts(
+                            expensesByCurrency.getOrDefault(curr, List.of()),
+                            settlementsByCurrency.getOrDefault(curr, List.of())
+                    );
+
+            CurrencyBalance cb = new CurrencyBalance(curr, balances, debts);
+            currencyBalances.add(cb);
+            if (curr.equals(primaryCurrency)) {
+                primaryReport = cb;
+            }
+        }
+
+        if (primaryReport == null) {
+            primaryReport = new CurrencyBalance(primaryCurrency, List.of(), List.of());
+        }
 
         return new GroupBalanceReport(
                 group.getId(),
-                group.getCurrency(),
-                balances,
-                simplifyDebts(netMap)
+                primaryCurrency,
+                group.isSimplifyDebts(),
+                primaryReport.balances(),
+                primaryReport.simplifiedDebts(),
+                currencyBalances
         );
     }
 }

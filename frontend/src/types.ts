@@ -80,11 +80,19 @@ export interface SimplifiedDebt {
   amount: number;
 }
 
-export interface GroupBalanceReport {
-  groupId: string;
+export interface CurrencyBalance {
   currency: string;
   balances: MemberBalance[];
   simplifiedDebts: SimplifiedDebt[];
+}
+
+export interface GroupBalanceReport {
+  groupId: string;
+  currency: string;
+  simplifyDebts: boolean;
+  balances: MemberBalance[];
+  simplifiedDebts: SimplifiedDebt[];
+  currencyBalances?: CurrencyBalance[];
 }
 
 export interface Settlement {

@@ -14,6 +14,7 @@ import type {
 } from '../types';
 
 const TOKEN_KEY = 'divide_jwt_token';
+const INGEST_KEY_STORAGE = 'divide_ingest_key';
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
 const TRANSACTION_API_BASE = (
   import.meta.env.VITE_TRANSACTION_API_URL || API_BASE
@@ -21,6 +22,14 @@ const TRANSACTION_API_BASE = (
 
 export function getTransactionApiBase(): string {
   return TRANSACTION_API_BASE || window.location.origin;
+}
+
+export function resolveMediaUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith('/') && API_BASE) {
+    return `${API_BASE}${url}`;
+  }
+  return url;
 }
 
 export function getStoredToken(): string | null {
@@ -32,6 +41,19 @@ export function setStoredToken(token: string | null): void {
     localStorage.setItem(TOKEN_KEY, token);
   } else {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(INGEST_KEY_STORAGE);
+  }
+}
+
+export function getStoredIngestKey(): string | null {
+  return localStorage.getItem(INGEST_KEY_STORAGE);
+}
+
+export function setStoredIngestKey(key: string | null): void {
+  if (key) {
+    localStorage.setItem(INGEST_KEY_STORAGE, key);
+  } else {
+    localStorage.removeItem(INGEST_KEY_STORAGE);
   }
 }
 
@@ -53,7 +75,7 @@ async function request<T>(
 ): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) {
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
@@ -94,7 +116,24 @@ export const api = {
   },
 
   me() {
-    return request<{ user: User }>('/api/auth/me');
+    return request<{ user: User; hasIngestKey?: boolean }>('/api/auth/me');
+  },
+
+  generateIngestKey() {
+    return request<{ ingestKey: string }>('/api/auth/ingest-key', { method: 'POST' });
+  },
+
+  revokeIngestKey() {
+    return request<{ revoked: boolean }>('/api/auth/ingest-key', { method: 'DELETE' });
+  },
+
+  uploadMedia(file: Blob, filename = 'upload.jpg') {
+    const formData = new FormData();
+    formData.append('file', file, filename);
+    return request<{ id: string; url: string }>('/api/media/upload', {
+      method: 'POST',
+      body: formData,
+    });
   },
 
   // Users
@@ -133,6 +172,7 @@ export const api = {
     icon?: string;
     imageUrl?: string;
     memberIds?: string[];
+    simplifyDebts?: boolean;
   }) {
     return request<{ group: Group }>('/api/groups', {
       method: 'POST',
@@ -149,11 +189,18 @@ export const api = {
       currency?: string;
       icon?: string;
       imageUrl?: string;
+      simplifyDebts?: boolean;
     }
   ) {
     return request<{ group: Group }>(`/api/groups/${groupId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+
+  archiveGroup(groupId: string) {
+    return request<{ message: string }>(`/api/groups/${groupId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -169,6 +216,12 @@ export const api = {
     return request<{ members: GroupMember[] }>(`/api/groups/${groupId}/members`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  removeMember(groupId: string, userId: string) {
+    return request<{ message: string }>(`/api/groups/${groupId}/members/${userId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -189,10 +242,24 @@ export const api = {
   // Expenses
   getExpenses(
     groupId: string,
-    options: { includeSubgroups?: boolean; category?: string; months?: string[] } = {}
+    options: {
+      includeSubgroups?: boolean;
+      category?: string;
+      months?: string[];
+      page?: number;
+      limit?: number;
+    } = {}
   ) {
     const qs = new URLSearchParams();
     qs.set('includeSubgroups', String(options.includeSubgroups ?? false));
+    qs.set('page', String(options.page ?? 1));
+    qs.set('limit', String(options.limit ?? 50));
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) qs.set('tz', tz);
+    } catch {
+      // fallback to backend default UTC
+    }
     if (options.category && options.category !== 'all') {
       qs.set('category', options.category);
     }
@@ -203,6 +270,7 @@ export const api = {
       expenses: Expense[];
       totalSpendCents: number;
       totalSpend: number;
+      totalSpendByCurrency?: Record<string, number>;
       pagination: { page: number; limit: number; total: number; totalPages: number };
     }>(`/api/groups/${groupId}/expenses?${qs.toString()}`);
   },
@@ -213,15 +281,41 @@ export const api = {
       description: string;
       category?: string;
       amount: number;
+      currency?: string;
       paidByUserId?: string;
+      payers?: Array<{ userId: string; amount: number }>;
       splitType: SplitType;
       splits?: Array<{ userId: string; amount?: number; percentage?: number; shares?: number }>;
       participantIds?: string[];
+      date?: string;
       notes?: string;
     }
   ) {
     return request<{ expense: Expense }>(`/api/groups/${groupId}/expenses`, {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateExpense(
+    groupId: string,
+    expenseId: string,
+    payload: {
+      description?: string;
+      category?: string;
+      amount?: number;
+      currency?: string;
+      paidByUserId?: string;
+      payers?: Array<{ userId: string; amount: number }>;
+      splitType?: SplitType;
+      splits?: Array<{ userId: string; amount?: number; percentage?: number; shares?: number }>;
+      participantIds?: string[];
+      date?: string;
+      notes?: string;
+    }
+  ) {
+    return request<{ expense: Expense }>(`/api/groups/${groupId}/expenses/${expenseId}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
@@ -266,6 +360,12 @@ export const api = {
 
   getInvites(groupId: string) {
     return request<{ invites: GroupInvite[] }>(`/api/groups/${groupId}/invites`);
+  },
+
+  revokeInvite(groupId: string, inviteId: string) {
+    return request<{ message: string }>(`/api/groups/${groupId}/invites/${inviteId}`, {
+      method: 'DELETE',
+    });
   },
 
   getInvitePreview(token: string) {

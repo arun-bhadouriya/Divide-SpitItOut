@@ -97,6 +97,9 @@ public class SettlementController {
         splitService.assertGroupMembers(group, List.of(req.fromUserId(), req.toUserId()));
 
         long amountCents = splitService.toCents(req.amount());
+        if (amountCents <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AMOUNT", "Amount must be at least 0.01");
+        }
         Settlement settlement = new Settlement();
         settlement.setGroupId(group.getId());
         settlement.setFromUserId(req.fromUserId());

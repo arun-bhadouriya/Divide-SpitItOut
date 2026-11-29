@@ -23,16 +23,19 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final List<String> allowedOrigins;
+    private final boolean allowLocalhostPatterns;
 
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
-            @Value("${app.cors.allowed-origins}") String allowedOriginsCsv
+            @Value("${app.cors.allowed-origins}") String allowedOriginsCsv,
+            @Value("${app.cors.allow-localhost-patterns:true}") boolean allowLocalhostPatterns
     ) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
+        this.allowLocalhostPatterns = allowLocalhostPatterns;
     }
 
     @Bean
@@ -44,7 +47,8 @@ public class SecurityConfig {
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/health").permitAll()
-                        .anyRequest().authenticated()
+                        .requestMatchers("/api/transactions/ingest").hasAnyRole("USER", "INGEST")
+                        .anyRequest().hasRole("USER")
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
@@ -55,8 +59,10 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
         List<String> patterns = new ArrayList<>(allowedOrigins);
-        patterns.add("http://localhost:*");
-        patterns.add("http://127.0.0.1:*");
+        if (allowLocalhostPatterns) {
+            patterns.add("http://localhost:*");
+            patterns.add("http://127.0.0.1:*");
+        }
         patterns.add("https://localhost");
         patterns.add("capacitor://localhost");
         config.setAllowedOriginPatterns(patterns);

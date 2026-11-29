@@ -1,10 +1,17 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { BellRing, CheckCircle2, ShieldCheck, Smartphone, XCircle } from 'lucide-react';
-import { api, ApiError, getStoredToken, getTransactionApiBase } from '../api/client';
+import { BellRing, CheckCircle2, KeyRound, ShieldCheck, Smartphone, XCircle } from 'lucide-react';
+import {
+  api,
+  ApiError,
+  getStoredIngestKey,
+  getTransactionApiBase,
+  setStoredIngestKey,
+} from '../api/client';
 import {
   isAndroidNativeApp,
   isNotificationAccessGranted,
   openNotificationAccessSettings,
+  syncNativeTransactionListener,
 } from '../native/transactionListener';
 import type { DetectedTransaction } from '../types';
 import { Modal } from './Modal';
@@ -29,6 +36,7 @@ export function PendingTransactionsModal({
   const [loading, setLoading] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [ingestKey, setIngestKey] = useState<string | null>(() => getStoredIngestKey());
   const [nativeGranted, setNativeGranted] = useState(false);
   const isAndroidApp = isAndroidNativeApp();
 
@@ -36,10 +44,43 @@ export function PendingTransactionsModal({
     if (open && isAndroidApp) {
       isNotificationAccessGranted().then(setNativeGranted);
     }
+    if (open) {
+      setIngestKey(getStoredIngestKey());
+    }
   }, [open, isAndroidApp]);
 
-  const token = getStoredToken() ?? '';
   const ingestUrl = `${getTransactionApiBase()}/api/transactions/ingest`;
+
+  async function handleGenerateIngestKey() {
+    setStatusMsg(null);
+    setLoading(true);
+    try {
+      const res = await api.generateIngestKey();
+      setStoredIngestKey(res.ingestKey);
+      setIngestKey(res.ingestKey);
+      await syncNativeTransactionListener(getTransactionApiBase(), res.ingestKey);
+      setStatusMsg('Generated a new scoped ingest key (previous keys invalidated).');
+    } catch (err) {
+      setStatusMsg(err instanceof ApiError ? err.message : 'Failed to generate ingest key');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleRevokeIngestKey() {
+    setStatusMsg(null);
+    setLoading(true);
+    try {
+      await api.revokeIngestKey();
+      setStoredIngestKey(null);
+      setIngestKey(null);
+      setStatusMsg('Revoked scoped ingest key.');
+    } catch (err) {
+      setStatusMsg(err instanceof ApiError ? err.message : 'Failed to revoke ingest key');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleIngestTest(e: FormEvent) {
     e.preventDefault();
@@ -63,8 +104,12 @@ export function PendingTransactionsModal({
   }
 
   async function handleDismiss(id: string) {
-    await api.dismissTransaction(id);
-    onRefresh();
+    try {
+      await api.dismissTransaction(id);
+      onRefresh();
+    } catch (err) {
+      setStatusMsg(err instanceof ApiError ? err.message : 'Failed to dismiss transaction');
+    }
   }
 
   return (
@@ -214,21 +259,45 @@ export function PendingTransactionsModal({
               Method: <code>POST</code>, Body JSON: <code>{`{"rawText": "<Shortcut Input>"}`}</code>
             </li>
             <li>
-              Header: <code>Authorization: Bearer &lt;token&gt;</code>
+              Header: <code>X-Ingest-Key: &lt;scoped-ingest-key&gt;</code>
             </li>
           </ol>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ minHeight: 32, fontSize: '0.75rem' }}
-            onClick={async () => {
-              await navigator.clipboard.writeText(`Bearer ${token}`);
-              setCopiedToken(true);
-              setTimeout(() => setCopiedToken(false), 2000);
-            }}
-          >
-            {copiedToken ? 'Copied Bearer Token!' : 'Copy Authorization Header'}
-          </button>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ minHeight: 32, fontSize: '0.75rem' }}
+              disabled={loading}
+              onClick={handleGenerateIngestKey}
+            >
+              <KeyRound size={13} /> {ingestKey ? 'Rotate Ingest Key' : 'Generate Ingest Key'}
+            </button>
+            {ingestKey && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ minHeight: 32, fontSize: '0.75rem' }}
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(ingestKey);
+                    setCopiedToken(true);
+                    setTimeout(() => setCopiedToken(false), 2000);
+                  }}
+                >
+                  {copiedToken ? 'Copied Key!' : 'Copy Ingest Key'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost"
+                  style={{ minHeight: 32, fontSize: '0.75rem' }}
+                  disabled={loading}
+                  onClick={handleRevokeIngestKey}
+                >
+                  Revoke
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
     </Modal>

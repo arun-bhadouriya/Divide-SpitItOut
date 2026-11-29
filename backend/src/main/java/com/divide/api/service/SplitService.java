@@ -7,8 +7,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -31,6 +33,47 @@ public class SplitService {
 
     public BigDecimal fromCents(long cents) {
         return BigDecimal.valueOf(cents, 2);
+    }
+
+    /**
+     * Distributes {@code totalCents} proportionally to {@code weights} using BigDecimal
+     * and the Largest Remainder Method (Hamilton apportionment) so remainders go to
+     * participants with the largest fractional parts rather than biasing index 0.
+     */
+    public long[] allocateByWeights(long totalCents, List<BigDecimal> weights) {
+        int n = weights.size();
+        long[] allocated = new long[n];
+        if (n == 0 || totalCents == 0) {
+            return allocated;
+        }
+
+        BigDecimal totalWeight = weights.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (totalWeight.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_WEIGHTS", "Total weight must be positive");
+        }
+
+        BigDecimal totalBd = BigDecimal.valueOf(totalCents);
+        record Remainder(int index, BigDecimal fraction) {}
+        List<Remainder> remainders = new ArrayList<>(n);
+
+        long sum = 0;
+        for (int i = 0; i < n; i++) {
+            BigDecimal exact = totalBd.multiply(weights.get(i)).divide(totalWeight, MathContext.DECIMAL128);
+            long base = exact.setScale(0, RoundingMode.DOWN).longValueExact();
+            allocated[i] = base;
+            sum += base;
+            remainders.add(new Remainder(i, exact.subtract(BigDecimal.valueOf(base))));
+        }
+
+        long left = totalCents - sum;
+        remainders.sort(
+                Comparator.comparing(Remainder::fraction, Comparator.reverseOrder())
+                        .thenComparingInt(Remainder::index)
+        );
+        for (int i = 0; i < left && i < remainders.size(); i++) {
+            allocated[remainders.get(i).index()] += 1;
+        }
+        return allocated;
     }
 
     public void assertGroupMembers(Group group, List<String> userIds) {
@@ -141,52 +184,43 @@ public class SplitService {
         }
 
         if (splitType == Expense.SplitType.PERCENTAGE) {
-            double totalPct = 0;
+            BigDecimal totalPct = BigDecimal.ZERO;
+            List<BigDecimal> weights = new ArrayList<>(splitRequests.size());
             for (SplitRequest s : splitRequests) {
-                if (s.percentage() == null || s.percentage() < 0) {
+                if (s.percentage() == null || !Double.isFinite(s.percentage()) || s.percentage() < 0) {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PERCENTAGE", "Percentage must be non-negative");
                 }
-                totalPct += s.percentage();
+                BigDecimal pct = BigDecimal.valueOf(s.percentage());
+                totalPct = totalPct.add(pct);
+                weights.add(pct);
             }
-            if (Math.abs(totalPct - 100.0) > 0.01) {
+            if (totalPct.subtract(BigDecimal.valueOf(100)).abs().compareTo(new BigDecimal("0.01")) > 0) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PERCENTAGE_SUM", "Percentages must sum to 100");
             }
 
-            List<Expense.Split> result = new ArrayList<>();
-            long allocated = 0;
-            for (SplitRequest s : splitRequests) {
-                long cents = (long) Math.floor((totalAmountCents * s.percentage()) / 100.0);
-                allocated += cents;
-                result.add(new Expense.Split(s.userId(), cents, s.percentage(), null));
-            }
-            long remainder = totalAmountCents - allocated;
-            for (int i = 0; i < result.size() && remainder > 0; i++) {
-                result.get(i).setAmountCents(result.get(i).getAmountCents() + 1);
-                remainder--;
+            long[] centsAlloc = allocateByWeights(totalAmountCents, weights);
+            List<Expense.Split> result = new ArrayList<>(splitRequests.size());
+            for (int i = 0; i < splitRequests.size(); i++) {
+                SplitRequest s = splitRequests.get(i);
+                result.add(new Expense.Split(s.userId(), centsAlloc[i], s.percentage(), null));
             }
             return result;
         }
 
         if (splitType == Expense.SplitType.SHARES) {
-            double totalShares = 0;
+            List<BigDecimal> weights = new ArrayList<>(splitRequests.size());
             for (SplitRequest s : splitRequests) {
-                if (s.shares() == null || s.shares() <= 0) {
+                if (s.shares() == null || !Double.isFinite(s.shares()) || s.shares() <= 0) {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SHARES", "Shares must be positive");
                 }
-                totalShares += s.shares();
+                weights.add(BigDecimal.valueOf(s.shares()));
             }
 
-            List<Expense.Split> result = new ArrayList<>();
-            long allocated = 0;
-            for (SplitRequest s : splitRequests) {
-                long cents = (long) Math.floor((totalAmountCents * s.shares()) / totalShares);
-                allocated += cents;
-                result.add(new Expense.Split(s.userId(), cents, null, s.shares()));
-            }
-            long remainder = totalAmountCents - allocated;
-            for (int i = 0; i < result.size() && remainder > 0; i++) {
-                result.get(i).setAmountCents(result.get(i).getAmountCents() + 1);
-                remainder--;
+            long[] centsAlloc = allocateByWeights(totalAmountCents, weights);
+            List<Expense.Split> result = new ArrayList<>(splitRequests.size());
+            for (int i = 0; i < splitRequests.size(); i++) {
+                SplitRequest s = splitRequests.get(i);
+                result.add(new Expense.Split(s.userId(), centsAlloc[i], null, s.shares()));
             }
             return result;
         }

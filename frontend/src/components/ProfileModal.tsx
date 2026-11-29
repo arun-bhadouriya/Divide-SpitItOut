@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, resolveMediaUrl } from '../api/client';
 import type { User } from '../types';
+import { uploadCompressedImage } from '../utils/imageUpload';
 import { Modal } from './Modal';
 
 interface ProfileModalProps {
@@ -19,6 +20,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
   const [monthlyBudget, setMonthlyBudget] = useState(
     user.monthlyBudgetCents ? String(user.monthlyBudgetCents / 100) : ''
   );
+  const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,16 +34,19 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
     }
   }, [open, user]);
 
-  function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
+  async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAvatarUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setError(null);
+    setUploading(true);
+    try {
+      const uploadedUrl = await uploadCompressedImage(file, 320);
+      setAvatarUrl(uploadedUrl);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to upload image');
+    } finally {
+      setUploading(false);
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -71,7 +76,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1rem' }}>
           {avatarUrl ? (
             <img
-              src={avatarUrl}
+              src={resolveMediaUrl(avatarUrl)}
               alt={name}
               style={{
                 width: 56,
@@ -92,7 +97,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
               className="btn btn-secondary"
               style={{ fontSize: '0.8rem', minHeight: 34 }}
             >
-              Upload Photo
+              {uploading ? 'Uploading...' : 'Upload Photo'}
             </label>
             <input
               id="profile-upload"
@@ -169,7 +174,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={loading}>
+          <button type="submit" className="btn btn-primary" disabled={loading || uploading}>
             {loading ? 'Saving...' : 'Save Profile'}
           </button>
         </div>

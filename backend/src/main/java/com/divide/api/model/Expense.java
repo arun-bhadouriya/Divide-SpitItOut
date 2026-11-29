@@ -3,6 +3,7 @@ package com.divide.api.model;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.LastModifiedDate;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Document(collection = "expenses")
+@CompoundIndex(name = "group_deleted_date_idx", def = "{'groupId': 1, 'deleted': 1, 'date': -1, 'createdAt': -1}")
 public class Expense {
     public enum SplitType {
         EQUAL, EXACT, PERCENTAGE, SHARES

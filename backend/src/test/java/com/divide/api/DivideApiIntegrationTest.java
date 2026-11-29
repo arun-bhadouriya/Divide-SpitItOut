@@ -13,10 +13,15 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.springframework.mock.web.MockMultipartFile;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -285,5 +290,200 @@ class DivideApiIntegrationTest {
                         .header("Authorization", "Bearer " + dave.token()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.members.length()").value(2));
+    }
+
+    @Test
+    void securityRoleChecksInvitesEmailMatchAndUserPrivacyWork() throws Exception {
+        AuthUser alice = register("Alice", "alice-sec@example.com");
+        AuthUser bob = register("Bob", "bob-sec@example.com");
+        AuthUser eve = register("Eve", "eve-sec@example.com");
+
+        // User search requires >= 2 chars and never dumps all users on empty query
+        mockMvc.perform(get("/api/users/search")
+                        .param("q", "")
+                        .header("Authorization", "Bearer " + eve.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.users.length()").value(0));
+
+        // Unrelated user cannot view Alice's profile
+        mockMvc.perform(get("/api/users/" + alice.id())
+                        .header("Authorization", "Bearer " + eve.token()))
+                .andExpect(status().isForbidden());
+
+        MvcResult groupRes = mockMvc.perform(post("/api/groups")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Sec Group\",\"memberIds\":[\"" + bob.id() + "\"]}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String groupId = objectMapper.readTree(groupRes.getResponse().getContentAsString())
+                .get("group").get("id").asText();
+
+        // Non-admin Bob cannot update group or add someone as ADMIN
+        mockMvc.perform(patch("/api/groups/" + groupId)
+                        .header("Authorization", "Bearer " + bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Hacked Name\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/groups/" + groupId + "/members")
+                        .header("Authorization", "Bearer " + bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"" + eve.id() + "\",\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+
+        // Email-targeted invite cannot be accepted by a different user
+        MvcResult invRes = mockMvc.perform(post("/api/groups/" + groupId + "/invites")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"bob2@example.com\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String inviteToken = objectMapper.readTree(invRes.getResponse().getContentAsString())
+                .get("invite").get("token").asText();
+        String inviteId = objectMapper.readTree(invRes.getResponse().getContentAsString())
+                .get("invite").get("id").asText();
+
+        mockMvc.perform(post("/api/invites/" + inviteToken + "/accept")
+                        .header("Authorization", "Bearer " + eve.token()))
+                .andExpect(status().isForbidden());
+
+        // Revoke invite works and subsequent accept returns 410 GONE
+        mockMvc.perform(delete("/api/groups/" + groupId + "/invites/" + inviteId)
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/invites/" + inviteToken + "/accept")
+                        .header("Authorization", "Bearer " + bob.token()))
+                .andExpect(status().isGone());
+
+        // Last admin cannot be removed
+        mockMvc.perform(delete("/api/groups/" + groupId + "/members/" + alice.id())
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void multiCurrencyBalancesExpenseUpdateArchiveAndMediaUploadWork() throws Exception {
+        AuthUser alice = register("Alice", "alice-adv@example.com");
+        AuthUser bob = register("Bob", "bob-adv@example.com");
+
+        // Ingest key generation + revocation
+        mockMvc.perform(post("/api/auth/ingest-key")
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ingestKey").isNotEmpty());
+
+        mockMvc.perform(delete("/api/auth/ingest-key")
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.revoked").value(true));
+
+        // Media upload & fetch via GridFS
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "avatar.png",
+                "image/png",
+                new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47}
+        );
+        MvcResult uploadRes = mockMvc.perform(multipart("/api/media/upload")
+                        .file(file)
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String mediaUrl = objectMapper.readTree(uploadRes.getResponse().getContentAsString())
+                .get("url").asText();
+
+        mockMvc.perform(get(mediaUrl))
+                .andExpect(status().isOk());
+
+        // Group with simplifyDebts=false and multi-currency expenses
+        MvcResult groupRes = mockMvc.perform(post("/api/groups")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Direct Debt Group",
+                                  "currency": "USD",
+                                  "simplifyDebts": false,
+                                  "memberIds": ["%s"]
+                                }
+                                """.formatted(bob.id())))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String groupId = objectMapper.readTree(groupRes.getResponse().getContentAsString())
+                .get("group").get("id").asText();
+
+        MvcResult expRes = mockMvc.perform(post("/api/groups/" + groupId + "/expenses")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "description": "USD Dinner",
+                                  "amount": 50,
+                                  "currency": "USD",
+                                  "paidByUserId": "%s",
+                                  "splitType": "EQUAL"
+                                }
+                                """.formatted(alice.id())))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String expenseId = objectMapper.readTree(expRes.getResponse().getContentAsString())
+                .get("expense").get("id").asText();
+
+        // Update expense rejecting 0.001 (rounds to 0 cents)
+        mockMvc.perform(patch("/api/groups/" + groupId + "/expenses/" + expenseId)
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\": 0.001}"))
+                .andExpect(status().isBadRequest());
+
+        // Add EUR expense in same group
+        mockMvc.perform(post("/api/groups/" + groupId + "/expenses")
+                        .header("Authorization", "Bearer " + bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "description": "EUR Coffee",
+                                  "amount": 20,
+                                  "currency": "EUR",
+                                  "paidByUserId": "%s",
+                                  "splitType": "EQUAL"
+                                }
+                                """.formatted(bob.id())))
+                .andExpect(status().isCreated());
+
+        // Multi-currency balances separated by currency
+        mockMvc.perform(get("/api/groups/" + groupId + "/balances")
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.simplifyDebts").value(false))
+                .andExpect(jsonPath("$.currencyBalances.length()").value(2));
+
+        // Cannot remove member or archive group while unsettled
+        mockMvc.perform(delete("/api/groups/" + groupId + "/members/" + bob.id())
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(delete("/api/groups/" + groupId)
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isConflict());
+
+        // Settle both USD and EUR balances, then archive succeeds
+        mockMvc.perform(post("/api/groups/" + groupId + "/settlements")
+                        .header("Authorization", "Bearer " + bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fromUserId\":\"" + bob.id() + "\",\"toUserId\":\"" + alice.id() + "\",\"amount\":25,\"currency\":\"USD\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/groups/" + groupId + "/settlements")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fromUserId\":\"" + alice.id() + "\",\"toUserId\":\"" + bob.id() + "\",\"amount\":10,\"currency\":\"EUR\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(delete("/api/groups/" + groupId)
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk());
     }
 }

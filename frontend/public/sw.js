@@ -1,5 +1,13 @@
 const CACHE_NAME = 'divide-shell-v1';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
+const SHELL_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  /*__PRECACHE_ASSETS__*/
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

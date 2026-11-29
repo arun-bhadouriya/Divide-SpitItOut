@@ -1,9 +1,11 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { GroupMember, SimplifiedDebt, SplitType } from '../types';
+import type { Expense, GroupMember, SimplifiedDebt, SplitType } from '../types';
 import { parseSpokenExpenses } from '../utils/smsParser';
 import { Modal } from './Modal';
+
+const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
 interface AddExpenseModalProps {
   open: boolean;
@@ -11,8 +13,20 @@ interface AddExpenseModalProps {
   currency: string;
   members: GroupMember[];
   currentUserId: string;
+  initialExpense?: Expense | null;
   onClose: () => void;
   onCreated: () => void;
+}
+
+function toDateInputValue(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toISOString().slice(0, 10);
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 export function AddExpenseModal({
@@ -21,13 +35,20 @@ export function AddExpenseModal({
   currency,
   members,
   currentUserId,
+  initialExpense,
   onClose,
   onCreated,
 }: AddExpenseModalProps) {
+  const isEditing = Boolean(initialExpense);
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
+  const [expCurrency, setExpCurrency] = useState(currency);
   const [category, setCategory] = useState('general');
+  const [expenseDate, setExpenseDate] = useState(() => toDateInputValue());
+  const [notes, setNotes] = useState('');
+  const [multiPayer, setMultiPayer] = useState(false);
   const [paidByUserId, setPaidByUserId] = useState(currentUserId);
+  const [payerAmounts, setPayerAmounts] = useState<Record<string, string>>({});
   const [splitType, setSplitType] = useState<SplitType>('EQUAL');
   const [values, setValues] = useState<Record<string, string>>({});
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -181,20 +202,74 @@ export function AddExpenseModal({
   }
 
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+
+    if (initialExpense) {
+      setDescription(initialExpense.description);
+      setAmount(String(initialExpense.amount));
+      setExpCurrency(initialExpense.currency || currency);
+      setCategory(initialExpense.category || 'general');
+      setExpenseDate(toDateInputValue(initialExpense.date));
+      setNotes(initialExpense.notes ?? '');
+      setSplitType(initialExpense.splitType);
+
+      if (initialExpense.paidBy.length > 1) {
+        setMultiPayer(true);
+        const pMap: Record<string, string> = {};
+        initialExpense.paidBy.forEach((p) => {
+          pMap[p.userId] = String(p.amount);
+        });
+        setPayerAmounts(pMap);
+      } else {
+        setMultiPayer(false);
+        setPaidByUserId(initialExpense.paidBy[0]?.userId ?? currentUserId);
+        setPayerAmounts({});
+      }
+
+      if (initialExpense.splitType === 'EQUAL') {
+        setSelectedIds(initialExpense.splits.map((s) => s.userId));
+        setValues({});
+      } else {
+        setSelectedIds(members.map((m) => m.userId));
+        const splitMap: Record<string, string> = {};
+        initialExpense.splits.forEach((s) => {
+          if (initialExpense.splitType === 'EXACT') splitMap[s.userId] = String(s.amount);
+          else if (initialExpense.splitType === 'PERCENTAGE') splitMap[s.userId] = String(s.percentage ?? 0);
+          else if (initialExpense.splitType === 'SHARES') splitMap[s.userId] = String(s.shares ?? 1);
+        });
+        setValues(splitMap);
+      }
+    } else {
+      setDescription('');
+      setAmount('');
+      setExpCurrency(currency);
+      setCategory('general');
+      setExpenseDate(toDateInputValue());
+      setNotes('');
+      setMultiPayer(false);
       setPaidByUserId(currentUserId);
+      setPayerAmounts({});
+      setSplitType('EQUAL');
       setSelectedIds(members.map((m) => m.userId));
-      const initial: Record<string, string> = {};
-      members.forEach((m) => {
-        initial[m.userId] = splitType === 'SHARES' ? '1' : '';
-      });
-      setValues(initial);
-      setVoiceBatch([]);
-      setTranscript('');
-      setParseSource(null);
-      setError(null);
+      setValues({});
     }
-  }, [open, members, currentUserId, splitType]);
+
+    setVoiceBatch([]);
+    setTranscript('');
+    setParseSource(null);
+    setError(null);
+  }, [open, initialExpense, members, currentUserId, currency]);
+
+  function handleSplitTypeChange(nextType: SplitType) {
+    setSplitType(nextType);
+    if (nextType === 'SHARES') {
+      const next: Record<string, string> = {};
+      members.forEach((m) => {
+        next[m.userId] = values[m.userId] || '1';
+      });
+      setValues(next);
+    }
+  }
 
   function toggleParticipant(uid: string) {
     setSelectedIds((prev) =>
@@ -206,7 +281,9 @@ export function AddExpenseModal({
     e.preventDefault();
     setError(null);
 
-    if (voiceBatch.length > 1) {
+    const isoDate = expenseDate ? new Date(`${expenseDate}T12:00:00Z`).toISOString() : undefined;
+
+    if (voiceBatch.length > 1 && !isEditing) {
       for (const item of voiceBatch) {
         const amt = Number(item.amount);
         if (!item.description.trim() || !Number.isFinite(amt) || amt <= 0) {
@@ -221,9 +298,12 @@ export function AddExpenseModal({
             description: item.description.trim(),
             category: item.category,
             amount: Number(item.amount),
+            currency: expCurrency,
             paidByUserId,
             splitType: 'EQUAL',
             participantIds: selectedIds,
+            date: isoDate,
+            notes: notes.trim() || undefined,
           });
         }
         setVoiceBatch([]);
@@ -241,6 +321,17 @@ export function AddExpenseModal({
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       setError('Enter a valid positive amount');
       return;
+    }
+
+    let payersPayload: Array<{ userId: string; amount: number }> | undefined;
+    if (multiPayer) {
+      payersPayload = members
+        .map((m) => ({ userId: m.userId, amount: Number(payerAmounts[m.userId] || 0) }))
+        .filter((p) => p.amount > 0);
+      if (payersPayload.length === 0) {
+        setError('Enter at least one positive payer amount');
+        return;
+      }
     }
 
     setLoading(true);
@@ -266,81 +357,93 @@ export function AddExpenseModal({
         }));
       }
 
-      await api.addExpense(groupId, {
+      const payload = {
         description,
         category,
         amount: numAmount,
-        paidByUserId,
+        currency: expCurrency,
+        paidByUserId: multiPayer ? undefined : paidByUserId,
+        payers: payersPayload,
         splitType,
         participantIds: splitType === 'EQUAL' ? selectedIds : undefined,
         splits,
-      });
+        date: isoDate,
+        notes: notes.trim() || undefined,
+      };
+
+      if (initialExpense) {
+        await api.updateExpense(groupId, initialExpense.id, payload);
+      } else {
+        await api.addExpense(groupId, payload);
+      }
 
       setDescription('');
       setAmount('');
       onCreated();
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to add expense');
+      setError(err instanceof ApiError ? err.message : `Failed to ${isEditing ? 'update' : 'add'} expense`);
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <Modal open={open} title={`Add Expense (${currency})`} onClose={onClose}>
+    <Modal open={open} title={`${isEditing ? 'Edit' : 'Add'} Expense (${expCurrency})`} onClose={onClose}>
       {error && <div className="alert-error">{error}</div>}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '0.5rem',
-          background: 'var(--surface-muted)',
-          border: '1px solid var(--border)',
-          borderRadius: 10,
-          padding: '0.55rem 0.75rem',
-          marginBottom: '0.9rem',
-        }}
-      >
-        <div style={{ fontSize: '0.8rem', minWidth: 0, flex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <strong>Voice Fill {analyzing ? '· Analyzing...' : ''}</strong>
-            {parseSource === 'ai' && (
-              <span
-                className="badge"
-                style={{
-                  background: '#ecfdf5',
-                  borderColor: '#a7f3d0',
-                  color: '#065f46',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.2rem',
-                }}
-              >
-                <Sparkles size={11} /> Parsed by Gemini AI
-              </span>
-            )}
-            {parseSource === 'local' && (
-              <span className="badge" title="Add GEMINI_API_KEY on backend to enable Gemini AI">
-                Local parser
-              </span>
-            )}
-          </div>
-          <div className="muted" style={{ fontSize: '0.74rem' }}>
-            {transcript ? `"${transcript}"` : 'Say e.g. "Spent 450 on Swiggy for food"'}
-          </div>
-        </div>
-        <button
-          type="button"
-          className={`btn ${listening ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ minHeight: 34, padding: '0.35rem 0.7rem', fontSize: '0.8rem' }}
-          onClick={toggleVoiceInput}
+      {!isEditing && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.5rem',
+            background: 'var(--surface-muted)',
+            border: '1px solid var(--border)',
+            borderRadius: 10,
+            padding: '0.55rem 0.75rem',
+            marginBottom: '0.9rem',
+          }}
         >
-          {listening ? <MicOff size={14} /> : <Mic size={14} />}
-          {listening ? 'Stop' : 'Speak'}
-        </button>
-      </div>
+          <div style={{ fontSize: '0.8rem', minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <strong>Voice Fill {analyzing ? '· Analyzing...' : ''}</strong>
+              {parseSource === 'ai' && (
+                <span
+                  className="badge"
+                  style={{
+                    background: '#ecfdf5',
+                    borderColor: '#a7f3d0',
+                    color: '#065f46',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.2rem',
+                  }}
+                >
+                  <Sparkles size={11} /> Parsed by Gemini AI
+                </span>
+              )}
+              {parseSource === 'local' && (
+                <span className="badge" title="Add GEMINI_API_KEY on backend to enable Gemini AI">
+                  Local parser
+                </span>
+              )}
+            </div>
+            <div className="muted" style={{ fontSize: '0.74rem' }}>
+              {transcript ? `"${transcript}"` : 'Say e.g. "Spent 450 on Swiggy for food"'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`btn ${listening ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ minHeight: 34, padding: '0.35rem 0.7rem', fontSize: '0.8rem' }}
+            onClick={toggleVoiceInput}
+          >
+            {listening ? <MicOff size={14} /> : <Mic size={14} />}
+            {listening ? 'Stop' : 'Speak'}
+          </button>
+        </div>
+      )}
       <form onSubmit={handleSubmit}>
         {voiceBatch.length > 1 ? (
           <div className="stack" style={{ marginBottom: '1rem' }}>
@@ -457,7 +560,7 @@ export function AddExpenseModal({
 
             <div className="grid-2">
               <div className="field">
-                <label htmlFor="exp-amount">Amount ({currency})</label>
+                <label htmlFor="exp-amount">Amount ({expCurrency})</label>
                 <input
                   id="exp-amount"
                   type="number"
@@ -484,30 +587,102 @@ export function AddExpenseModal({
                 </select>
               </div>
             </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="exp-date">Date</label>
+                <input
+                  id="exp-date"
+                  type="date"
+                  value={expenseDate}
+                  onChange={(e) => setExpenseDate(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="exp-currency">Currency</label>
+                <select
+                  id="exp-currency"
+                  value={expCurrency}
+                  onChange={(e) => setExpCurrency(e.target.value)}
+                >
+                  {Array.from(new Set([currency, ...CURRENCIES])).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="exp-notes">Notes (Optional)</label>
+              <input
+                id="exp-notes"
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Receipt details, split context..."
+              />
+            </div>
           </>
         )}
 
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="exp-payer">Paid By</label>
-            <select
-              id="exp-payer"
-              value={paidByUserId}
-              onChange={(e) => setPaidByUserId(e.target.value)}
-            >
-              {members.map((m) => (
-                <option key={m.userId} value={m.userId}>
-                  {m.user?.name ?? m.userId}
-                </option>
-              ))}
-            </select>
+            <div className="row-between" style={{ marginBottom: '0.2rem' }}>
+              <label htmlFor="exp-payer" style={{ margin: 0 }}>
+                Paid By
+              </label>
+              {!voiceBatch.length && members.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ minHeight: 24, padding: '0.1rem 0.45rem', fontSize: '0.72rem' }}
+                  onClick={() => setMultiPayer((prev) => !prev)}
+                >
+                  {multiPayer ? 'Single Payer' : 'Multi-Payer'}
+                </button>
+              )}
+            </div>
+            {multiPayer && !voiceBatch.length ? (
+              <div className="stack" style={{ gap: '0.35rem' }}>
+                {members.map((m) => (
+                  <div key={m.userId} className="row-between">
+                    <span style={{ fontSize: '0.82rem' }}>{m.user?.name ?? m.userId}</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      style={{ width: 100 }}
+                      placeholder="0.00"
+                      value={payerAmounts[m.userId] ?? ''}
+                      onChange={(e) =>
+                        setPayerAmounts((prev) => ({ ...prev, [m.userId]: e.target.value }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <select
+                id="exp-payer"
+                value={paidByUserId}
+                onChange={(e) => setPaidByUserId(e.target.value)}
+              >
+                {members.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.user?.name ?? m.userId}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div className="field">
             <label htmlFor="exp-split">Split Method</label>
             <select
               id="exp-split"
               value={splitType}
-              onChange={(e) => setSplitType(e.target.value as SplitType)}
+              onChange={(e) => handleSplitTypeChange(e.target.value as SplitType)}
             >
               <option value="EQUAL">Equally</option>
               <option value="EXACT">Exact Amounts</option>
@@ -541,7 +716,7 @@ export function AddExpenseModal({
                       min="0"
                       style={{ width: '120px' }}
                       placeholder={
-                        splitType === 'PERCENTAGE' ? '%' : splitType === 'SHARES' ? 'shares' : currency
+                        splitType === 'PERCENTAGE' ? '%' : splitType === 'SHARES' ? 'shares' : expCurrency
                       }
                       value={values[m.userId] ?? ''}
                       onChange={(e) =>
@@ -562,9 +737,11 @@ export function AddExpenseModal({
           <button type="submit" className="btn btn-primary" disabled={loading}>
             {loading
               ? 'Saving...'
-              : voiceBatch.length > 1
+              : voiceBatch.length > 1 && !isEditing
                 ? `Save All (${voiceBatch.length})`
-                : 'Save Expense'}
+                : isEditing
+                  ? 'Update Expense'
+                  : 'Save Expense'}
           </button>
         </div>
       </form>

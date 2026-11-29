@@ -81,14 +81,36 @@ public class InviteController {
             }
         }
 
-        GroupInvite invite = new GroupInvite();
-        invite.setGroupId(group.getId());
-        invite.setEmail(targetEmail);
-        invite.setInvitedBy(inviterId);
-        invite.setToken(UUID.randomUUID().toString());
-        invite.setStatus(GroupInvite.Status.PENDING);
-        invite.setExpiresAt(Instant.now().plus(7, ChronoUnit.DAYS));
-        invite = inviteRepository.save(invite);
+        GroupInvite invite = null;
+        if (targetEmail != null) {
+            Optional<GroupInvite> existingInvite = inviteRepository.findByGroupIdAndEmailAndStatus(
+                    group.getId(),
+                    targetEmail,
+                    GroupInvite.Status.PENDING
+            );
+            if (existingInvite.isPresent()) {
+                GroupInvite current = existingInvite.get();
+                if (current.getExpiresAt().isAfter(Instant.now())) {
+                    current.setExpiresAt(Instant.now().plus(7, ChronoUnit.DAYS));
+                    current.setInvitedBy(inviterId);
+                    invite = inviteRepository.save(current);
+                } else {
+                    current.setStatus(GroupInvite.Status.EXPIRED);
+                    inviteRepository.save(current);
+                }
+            }
+        }
+
+        if (invite == null) {
+            invite = new GroupInvite();
+            invite.setGroupId(group.getId());
+            invite.setEmail(targetEmail);
+            invite.setInvitedBy(inviterId);
+            invite.setToken(UUID.randomUUID().toString());
+            invite.setStatus(GroupInvite.Status.PENDING);
+            invite.setExpiresAt(Instant.now().plus(7, ChronoUnit.DAYS));
+            invite = inviteRepository.save(invite);
+        }
 
         String inviteUrl = frontendUrl + "/invite/" + invite.getToken();
         boolean emailSent = targetEmail != null && emailService.sendGroupInvite(
@@ -113,6 +135,28 @@ public class InviteController {
                 GroupInvite.Status.PENDING
         );
         return Map.of("invites", invites);
+    }
+
+    @DeleteMapping("/api/groups/{groupId}/invites/{inviteId}")
+    public Map<String, String> revokeInvite(
+            @PathVariable String groupId,
+            @PathVariable String inviteId,
+            Authentication auth
+    ) {
+        String actorId = (String) auth.getPrincipal();
+        Group group = groupController.getAuthorizedGroup(groupId, actorId);
+        GroupInvite invite = inviteRepository.findByIdAndGroupId(inviteId, group.getId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "INVITE_NOT_FOUND", "Invite not found"));
+
+        boolean isAdmin = group.getMembers().stream()
+                .anyMatch(m -> m.getUserId().equals(actorId) && m.getRole() == Group.Role.ADMIN);
+        if (!isAdmin && !actorId.equals(invite.getInvitedBy())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only admins or the inviter can revoke this invite");
+        }
+
+        invite.setStatus(GroupInvite.Status.REVOKED);
+        inviteRepository.save(invite);
+        return Map.of("message", "Invite revoked");
     }
 
     @GetMapping("/api/invites/{token}")
@@ -154,6 +198,10 @@ public class InviteController {
             throw new ApiException(HttpStatus.GONE, "INVITE_EXPIRED", "This invite link has expired");
         }
 
+        if (invite.getStatus() == GroupInvite.Status.REVOKED) {
+            throw new ApiException(HttpStatus.GONE, "INVITE_REVOKED", "This invite link has been revoked");
+        }
+
         if (invite.getStatus() != GroupInvite.Status.PENDING) {
             throw new ApiException(HttpStatus.CONFLICT, "INVITE_ALREADY_USED", "This invite has already been accepted");
         }
@@ -162,6 +210,15 @@ public class InviteController {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "GROUP_NOT_FOUND", "Group no longer exists"));
         User joiningUser = userRepository.findById(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+
+        if (invite.getEmail() != null && !invite.getEmail().isBlank()
+                && !joiningUser.getEmail().equalsIgnoreCase(invite.getEmail())) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    "INVITE_EMAIL_MISMATCH",
+                    "This invite was sent to " + invite.getEmail() + ". Sign in with that email to accept."
+            );
+        }
 
         boolean alreadyMember = group.getMembers().stream().anyMatch(m -> m.getUserId().equals(userId));
         if (!alreadyMember) {

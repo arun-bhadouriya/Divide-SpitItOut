@@ -3,6 +3,7 @@ package com.divide.transactions.repository;
 import com.divide.transactions.model.DetectedTransaction;
 import org.springframework.data.mongodb.repository.MongoRepository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -13,4 +14,10 @@ public interface DetectedTransactionRepository extends MongoRepository<DetectedT
     );
 
     Optional<DetectedTransaction> findByIdAndUserId(String id, String userId);
+
+    Optional<DetectedTransaction> findFirstByUserIdAndFingerprintAndCreatedAtAfterOrderByCreatedAtDesc(
+            String userId,
+            String fingerprint,
+            Instant since
+    );
 }

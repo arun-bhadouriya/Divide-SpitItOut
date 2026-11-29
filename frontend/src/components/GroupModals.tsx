@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import type { Group, GroupCategory, User } from '../types';
+import { uploadCompressedImage } from '../utils/imageUpload';
 import { Modal } from './Modal';
 
 const GROUP_ICONS = ['✈️', '🏠', '🍕', '🎉', '🚗', '🏖️', '❤️', '💼', '🛒'];
@@ -17,6 +18,7 @@ export function CreateGroupModal({ open, onClose, onCreated }: CreateGroupModalP
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<GroupCategory>('TRIP');
   const [currency, setCurrency] = useState('USD');
+  const [simplifyDebts, setSimplifyDebts] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,9 +32,11 @@ export function CreateGroupModal({ open, onClose, onCreated }: CreateGroupModalP
         description: description || undefined,
         category,
         currency,
+        simplifyDebts,
       });
       setName('');
       setDescription('');
+      setSimplifyDebts(true);
       onCreated(res.group);
       onClose();
     } catch (err) {
@@ -96,6 +100,23 @@ export function CreateGroupModal({ open, onClose, onCreated }: CreateGroupModalP
             </select>
           </div>
         </div>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            fontSize: '0.85rem',
+            marginBottom: '0.85rem',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={simplifyDebts}
+            onChange={(e) => setSimplifyDebts(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          Simplify group debts automatically
+        </label>
         <div className="row-between" style={{ marginTop: '0.5rem' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
@@ -112,17 +133,29 @@ export function CreateGroupModal({ open, onClose, onCreated }: CreateGroupModalP
 interface EditGroupModalProps {
   open: boolean;
   group: Group;
+  isAdmin: boolean;
   onClose: () => void;
   onUpdated: (group: Group) => void;
+  onArchived: (groupId: string) => void;
 }
 
-export function EditGroupModal({ open, group, onClose, onUpdated }: EditGroupModalProps) {
+export function EditGroupModal({
+  open,
+  group,
+  isAdmin,
+  onClose,
+  onUpdated,
+  onArchived,
+}: EditGroupModalProps) {
   const [name, setName] = useState(group.name);
   const [description, setDescription] = useState(group.description ?? '');
   const [category, setCategory] = useState<GroupCategory>(group.category);
   const [currency, setCurrency] = useState(group.currency);
   const [icon, setIcon] = useState(group.icon ?? '');
   const [imageUrl, setImageUrl] = useState(group.imageUrl ?? '');
+  const [simplifyDebts, setSimplifyDebts] = useState(group.simplifyDebts);
+  const [uploading, setUploading] = useState(false);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,20 +167,25 @@ export function EditGroupModal({ open, group, onClose, onUpdated }: EditGroupMod
       setCurrency(group.currency);
       setIcon(group.icon ?? '');
       setImageUrl(group.imageUrl ?? '');
+      setSimplifyDebts(group.simplifyDebts);
+      setConfirmArchive(false);
       setError(null);
     }
   }, [open, group]);
 
-  function handleImageUpload(e: ChangeEvent<HTMLInputElement>) {
+  async function handleImageUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setError(null);
+    setUploading(true);
+    try {
+      const uploadedUrl = await uploadCompressedImage(file, 384);
+      setImageUrl(uploadedUrl);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to upload image');
+    } finally {
+      setUploading(false);
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -162,11 +200,26 @@ export function EditGroupModal({ open, group, onClose, onUpdated }: EditGroupMod
         currency,
         icon,
         imageUrl,
+        simplifyDebts,
       });
       onUpdated(res.group);
       onClose();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update group');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleArchive() {
+    setError(null);
+    setLoading(true);
+    try {
+      await api.archiveGroup(group.id);
+      onArchived(group.id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to archive group');
     } finally {
       setLoading(false);
     }
@@ -254,7 +307,7 @@ export function EditGroupModal({ open, group, onClose, onUpdated }: EditGroupMod
               className="btn btn-secondary"
               style={{ fontSize: '0.8rem', minHeight: 34 }}
             >
-              Upload Image
+              {uploading ? 'Uploading...' : 'Upload Image'}
             </label>
             <input
               id="edit-group-upload"
@@ -277,20 +330,75 @@ export function EditGroupModal({ open, group, onClose, onUpdated }: EditGroupMod
           <input
             id="edit-group-img"
             type="url"
-            value={imageUrl.startsWith('data:') ? '' : imageUrl}
+            value={imageUrl.startsWith('data:') || imageUrl.startsWith('/api/media/') ? '' : imageUrl}
             onChange={(e) => setImageUrl(e.target.value)}
             placeholder="https://example.com/group-cover.jpg"
           />
         </div>
 
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            fontSize: '0.85rem',
+            marginBottom: '0.85rem',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={simplifyDebts}
+            onChange={(e) => setSimplifyDebts(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          Simplify group debts automatically
+        </label>
+
         <div className="row-between" style={{ marginTop: '0.5rem' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={loading}>
+          <button type="submit" className="btn btn-primary" disabled={loading || uploading}>
             {loading ? 'Saving...' : 'Save Changes'}
           </button>
         </div>
+
+        {isAdmin && (
+          <div
+            style={{
+              marginTop: '1rem',
+              paddingTop: '0.85rem',
+              borderTop: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.5rem',
+            }}
+          >
+            <span className="muted" style={{ fontSize: '0.78rem' }}>
+              Archive hides this group once all balances are settled.
+            </span>
+            {confirmArchive ? (
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                disabled={loading}
+                onClick={handleArchive}
+              >
+                Confirm Archive
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                disabled={loading}
+                onClick={() => setConfirmArchive(true)}
+              >
+                Archive Group
+              </button>
+            )}
+          </div>
+        )}
       </form>
     </Modal>
   );

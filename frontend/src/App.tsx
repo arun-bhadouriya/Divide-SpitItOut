@@ -1,27 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  ArrowRight,
-  BellRing,
   FolderTree,
-  LogOut,
   Menu,
-  MessageSquarePlus,
-  Pencil,
   Plus,
   Receipt,
   Scale,
-  Search,
-  SlidersHorizontal,
   Split,
-  Trash2,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { api, getStoredToken, getTransactionApiBase, setStoredToken } from './api/client';
+import {
+  api,
+  ApiError,
+  getStoredIngestKey,
+  getStoredToken,
+  getTransactionApiBase,
+  setStoredToken,
+} from './api/client';
 import { AuthPage } from './components/AuthPage';
+import { BalancesTab } from './components/BalancesTab';
 import { AddExpenseModal, SettleUpModal } from './components/ExpenseModals';
+import { ExpensesTab } from './components/ExpensesTab';
+import { GroupHero } from './components/GroupHero';
 import {
   AddMemberModal,
   CreateGroupModal,
@@ -29,8 +30,10 @@ import {
   EditGroupModal,
 } from './components/GroupModals';
 import { InstallPwaBanner } from './components/InstallPwaBanner';
+import { MembersTab } from './components/MembersTab';
 import { PendingTransactionsModal } from './components/PendingTransactionsModal';
 import { ProfileModal } from './components/ProfileModal';
+import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
 import { syncNativeTransactionListener } from './native/transactionListener';
 import type {
@@ -39,6 +42,7 @@ import type {
   Expense,
   Group,
   GroupBalanceReport,
+  GroupInvite,
   GroupMember,
   InvitePreview,
   Settlement,
@@ -47,15 +51,6 @@ import type {
 } from './types';
 
 type Tab = 'expenses' | 'balances' | 'members' | 'subgroups' | 'activity';
-
-const EXPENSE_CATEGORIES = [
-  { id: 'all', label: 'All' },
-  { id: 'general', label: 'General' },
-  { id: 'food', label: 'Food' },
-  { id: 'travel', label: 'Travel' },
-  { id: 'utilities', label: 'Utilities' },
-  { id: 'entertainment', label: 'Entertainment' },
-] as const;
 
 function getRecentMonths(count = 6): Array<{ value: string; label: string }> {
   const result: Array<{ value: string; label: string }> = [];
@@ -78,23 +73,17 @@ function extractSharedSmsFromUrl(): string | null {
   if (parts.length === 0) return null;
   return parts.join(' ').trim();
 }
+
 function extractInviteTokenFromPath(): string | null {
   const match = window.location.pathname.match(/^\/invite\/([^/]+)$/);
   return match ? match[1] : null;
 }
 
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0].toUpperCase())
-    .join('');
-}
-
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
   const [inviteToken, setInviteToken] = useState<string | null>(extractInviteTokenFromPath);
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [sharedSmsText, setSharedSmsText] = useState<string>(() => {
@@ -119,6 +108,7 @@ export function App() {
   const [activeGroup, setActiveGroup] = useState<Group | null>(null);
   const [subgroups, setSubgroups] = useState<Group[]>([]);
   const [members, setMembers] = useState<GroupMember[]>([]);
+  const [invites, setInvites] = useState<GroupInvite[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [balanceReport, setBalanceReport] = useState<GroupBalanceReport | null>(null);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
@@ -128,10 +118,11 @@ export function App() {
   const recentMonths = useMemo(() => getRecentMonths(6), []);
   const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [getRecentMonths(1)[0].value]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalExpenses, setTotalExpenses] = useState(0);
   const [totalSpend, setTotalSpend] = useState<number>(0);
-  const [editingBudget, setEditingBudget] = useState(false);
-  const [budgetInput, setBudgetInput] = useState('');
+  const [totalSpendByCurrency, setTotalSpendByCurrency] = useState<Record<string, number>>({});
   const [activeTab, setActiveTab] = useState<Tab>('expenses');
 
   // Modals
@@ -141,8 +132,13 @@ export function App() {
   const [showCreateSubgroup, setShowCreateSubgroup] = useState(false);
   const [showAddMember, setShowAddMember] = useState(false);
   const [showAddExpense, setShowAddExpense] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [settlePreset, setSettlePreset] = useState<SimplifiedDebt | null>(null);
   const [showSettleUp, setShowSettleUp] = useState(false);
+
+  const reportError = useCallback((err: unknown, fallback: string) => {
+    setErrorBanner(err instanceof ApiError ? err.message : fallback);
+  }, []);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -154,7 +150,8 @@ export function App() {
       .me()
       .then((res) => {
         setUser(res.user);
-        syncNativeTransactionListener(getTransactionApiBase(), token);
+        const listenerToken = getStoredIngestKey() || token;
+        syncNativeTransactionListener(getTransactionApiBase(), listenerToken);
       })
       .catch(() => setStoredToken(null))
       .finally(() => setBootstrapping(false));
@@ -170,16 +167,21 @@ export function App() {
 
   const loadGroups = useCallback(async () => {
     if (!user) return;
-    const res = await api.searchGroups({
-      userId: user.id,
-      q: groupQuery,
-      includeSubgroups: true,
-    });
-    setGroups(res.groups);
-    if (!selectedGroupId && res.groups.length > 0) {
-      setSelectedGroupId(res.groups[0].id);
+    try {
+      const res = await api.searchGroups({
+        userId: user.id,
+        q: groupQuery,
+        includeSubgroups: true,
+      });
+      setGroups(res.groups);
+      setSelectedGroupId((prev) => {
+        if (prev && res.groups.some((g) => g.id === prev)) return prev;
+        return res.groups[0]?.id ?? null;
+      });
+    } catch (err) {
+      reportError(err, 'Failed to load groups');
     }
-  }, [user, groupQuery, selectedGroupId]);
+  }, [user, groupQuery, reportError]);
 
   useEffect(() => {
     if (!user || !inviteToken) return;
@@ -192,11 +194,12 @@ export function App() {
         window.history.replaceState({}, '', '/');
         loadGroups();
       })
-      .catch(() => {
+      .catch((err) => {
+        reportError(err, 'Unable to accept invite');
         setInviteToken(null);
         window.history.replaceState({}, '', '/');
       });
-  }, [user, inviteToken, loadGroups]);
+  }, [user, inviteToken, loadGroups, reportError]);
 
   const loadPendingTransactions = useCallback(async () => {
     if (!user) return;
@@ -204,7 +207,7 @@ export function App() {
       const res = await api.getPendingTransactions();
       setPendingTransactions(res.transactions);
     } catch {
-      // ignore transient fetch errors
+      // transaction-service may be optional in some deployments
     }
   }, [user]);
 
@@ -213,7 +216,6 @@ export function App() {
     loadPendingTransactions();
   }, [loadGroups, loadPendingTransactions]);
 
-  // Open SMS Expense prompt automatically if an SMS was shared into the PWA
   useEffect(() => {
     if (user && sharedSmsText && groups.length > 0) {
       setShowSmsModal(true);
@@ -222,29 +224,47 @@ export function App() {
 
   const loadGroupDetails = useCallback(async () => {
     if (!selectedGroupId || !user) return;
-    const [groupRes, membersRes, expensesRes, balancesRes, settlementsRes, activityRes] =
-      await Promise.all([
+    try {
+      const [
+        groupRes,
+        membersRes,
+        invitesRes,
+        expensesRes,
+        balancesRes,
+        settlementsRes,
+        activityRes,
+      ] = await Promise.all([
         api.getGroup(selectedGroupId),
         api.getMembers(selectedGroupId),
+        api.getInvites(selectedGroupId),
         api.getExpenses(selectedGroupId, {
           includeSubgroups,
           category: selectedCategory,
           months: selectedMonths,
+          page,
+          limit: 25,
         }),
         api.getBalances(selectedGroupId, includeSubgroups),
         api.getSettlements(selectedGroupId),
         api.getActivity(selectedGroupId),
       ]);
 
-    setActiveGroup(groupRes.group);
-    setSubgroups(groupRes.subgroups);
-    setMembers(membersRes.members);
-    setExpenses(expensesRes.expenses);
-    setTotalSpend(expensesRes.totalSpend ?? 0);
-    setBalanceReport(balancesRes);
-    setSettlements(settlementsRes.settlements);
-    setActivities(activityRes.activities);
-  }, [selectedGroupId, user, includeSubgroups, selectedCategory, selectedMonths]);
+      setActiveGroup(groupRes.group);
+      setSubgroups(groupRes.subgroups);
+      setMembers(membersRes.members);
+      setInvites(invitesRes.invites);
+      setExpenses(expensesRes.expenses);
+      setTotalSpend(expensesRes.totalSpend ?? 0);
+      setTotalSpendByCurrency(expensesRes.totalSpendByCurrency ?? {});
+      setTotalExpenses(expensesRes.pagination.total);
+      setTotalPages(Math.max(1, expensesRes.pagination.totalPages));
+      setBalanceReport(balancesRes);
+      setSettlements(settlementsRes.settlements);
+      setActivities(activityRes.activities);
+    } catch (err) {
+      reportError(err, 'Failed to load group details');
+    }
+  }, [selectedGroupId, user, includeSubgroups, selectedCategory, selectedMonths, page, reportError]);
 
   useEffect(() => {
     loadGroupDetails();
@@ -258,12 +278,16 @@ export function App() {
     return map;
   }, [members]);
 
+  const isCurrentUserAdmin = useMemo(() => {
+    if (!user) return false;
+    return members.some((m) => m.userId === user.id && m.role === 'ADMIN');
+  }, [members, user]);
+
   const myBalance = useMemo(() => {
     if (!balanceReport || !user) return null;
     return balanceReport.balances.find((b) => b.userId === user.id) ?? null;
   }, [balanceReport, user]);
 
-  // Build hierarchical tree so subgroups always appear strictly under their parent group
   const groupTree = useMemo(() => {
     const byId = new Map(groups.map((g) => [g.id, g]));
     const childrenByParent = new Map<string, Group[]>();
@@ -282,6 +306,12 @@ export function App() {
     return { roots, childrenByParent };
   }, [groups]);
 
+  function handleSelectGroup(gid: string) {
+    setSelectedGroupId(gid);
+    setPage(1);
+    setErrorBanner(null);
+  }
+
   function handleLogout() {
     setStoredToken(null);
     syncNativeTransactionListener('', '');
@@ -290,12 +320,52 @@ export function App() {
     setSelectedGroupId(null);
     setActiveGroup(null);
     setDrawerOpen(false);
+    setErrorBanner(null);
   }
 
   async function handleDeleteExpense(expenseId: string) {
     if (!activeGroup) return;
-    await api.deleteExpense(activeGroup.id, expenseId);
-    await loadGroupDetails();
+    try {
+      await api.deleteExpense(activeGroup.id, expenseId);
+      await loadGroupDetails();
+    } catch (err) {
+      reportError(err, 'Failed to delete expense');
+    }
+  }
+
+  async function handleRemoveMember(userId: string) {
+    if (!activeGroup) return;
+    try {
+      await api.removeMember(activeGroup.id, userId);
+      if (user && userId === user.id) {
+        setSelectedGroupId(null);
+        setActiveGroup(null);
+        await loadGroups();
+      } else {
+        await loadGroupDetails();
+      }
+    } catch (err) {
+      reportError(err, 'Failed to remove member');
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: string) {
+    if (!activeGroup) return;
+    try {
+      await api.revokeInvite(activeGroup.id, inviteId);
+      await loadGroupDetails();
+    } catch (err) {
+      reportError(err, 'Failed to revoke invite');
+    }
+  }
+
+  async function handleUpdateBudget(monthlyBudget: number) {
+    try {
+      const res = await api.updateProfile({ monthlyBudget });
+      setUser(res.user);
+    } catch (err) {
+      reportError(err, 'Failed to update monthly budget');
+    }
   }
 
   if (bootstrapping) {
@@ -328,7 +398,7 @@ export function App() {
         <AuthPage
           onAuthenticated={(u) => {
             setUser(u);
-            const tok = getStoredToken();
+            const tok = getStoredIngestKey() || getStoredToken();
             if (tok) {
               syncNativeTransactionListener(getTransactionApiBase(), tok);
             }
@@ -363,7 +433,10 @@ export function App() {
             type="button"
             className="btn btn-primary"
             style={{ padding: '0.4rem 0.7rem', minHeight: 36 }}
-            onClick={() => setShowAddExpense(true)}
+            onClick={() => {
+              setEditingExpense(null);
+              setShowAddExpense(true);
+            }}
             aria-label="Add expense"
           >
             <Plus size={16} />
@@ -387,215 +460,38 @@ export function App() {
       />
 
       <div className="app-layout">
-        <aside className={`sidebar ${drawerOpen ? 'open' : ''}`}>
-          <div className="sidebar-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-              <div className="brand-badge" style={{ width: 34, height: 34 }}>
-                <Split size={18} />
-              </div>
-              <strong style={{ fontSize: '1.15rem' }}>Divide</strong>
-            </div>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ padding: '0.4rem 0.75rem', minHeight: 36 }}
-                onClick={() => {
-                  setDrawerOpen(false);
-                  setShowCreateGroup(true);
-                }}
-              >
-                <Plus size={16} /> New
-              </button>
-              {drawerOpen && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ padding: '0.4rem', minHeight: 36 }}
-                  onClick={() => setDrawerOpen(false)}
-                  aria-label="Close groups menu"
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="user-pill">
-            <button
-              type="button"
-              onClick={() => setShowProfile(true)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.6rem',
-                minWidth: 0,
-                flex: 1,
-                background: 'transparent',
-                border: 'none',
-                padding: 0,
-                textAlign: 'left',
-                cursor: 'pointer',
-                color: 'inherit',
-              }}
-              title="Edit profile & currency"
-            >
-              {user.avatarUrl ? (
-                <img
-                  src={user.avatarUrl}
-                  alt={user.name}
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: '999px',
-                    objectFit: 'cover',
-                    flexShrink: 0,
-                  }}
-                />
-              ) : (
-                <div className="avatar-circle">{initials(user.name)}</div>
-              )}
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    fontWeight: 600,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {user.name}
-                </div>
-                <div
-                  className="muted"
-                  style={{
-                    fontSize: '0.75rem',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {user.defaultCurrency} · Edit profile
-                </div>
-              </div>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ padding: '0.35rem 0.5rem', minHeight: 34 }}
-              onClick={handleLogout}
-              title="Sign out"
-              aria-label="Sign out"
-            >
-              <LogOut size={15} />
-            </button>
-          </div>
-
-          <div className="search-box">
-            <Search size={15} />
-            <input
-              type="search"
-              aria-label="Search groups"
-              placeholder="Search your groups..."
-              value={groupQuery}
-              onChange={(e) => setGroupQuery(e.target.value)}
-            />
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{
-              justifyContent: 'space-between',
-              background: pendingTransactions.length > 0 ? '#fef3c7' : undefined,
-              borderColor: pendingTransactions.length > 0 ? '#fcd34d' : undefined,
-              color: pendingTransactions.length > 0 ? '#92400e' : undefined,
-            }}
-            onClick={() => {
-              setDrawerOpen(false);
-              setShowPendingModal(true);
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <BellRing size={15} /> Detected Debits
-            </span>
-            <span className="badge">{pendingTransactions.length}</span>
-          </button>
-
-          <div className="group-list">
-            {groupTree.roots.length === 0 ? (
-              <p className="muted" style={{ padding: '0.5rem' }}>
-                No groups found. Create one to get started.
-              </p>
-            ) : (
-              groupTree.roots.map((parent) => {
-                const childSubgroups = groupTree.childrenByParent.get(parent.id) ?? [];
-                return (
-                  <div key={parent.id}>
-                    <button
-                      type="button"
-                      className={`group-item ${parent.id === selectedGroupId ? 'active' : ''}`}
-                      onClick={() => {
-                        setSelectedGroupId(parent.id);
-                        setDrawerOpen(false);
-                      }}
-                    >
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600 }}>
-                        {parent.imageUrl ? (
-                          <img
-                            src={parent.imageUrl}
-                            alt=""
-                            style={{ width: 22, height: 22, borderRadius: 6, objectFit: 'cover' }}
-                          />
-                        ) : parent.icon ? (
-                          <span>{parent.icon}</span>
-                        ) : null}
-                        {parent.name}
-                      </span>
-                      <span className="badge">{parent.currency}</span>
-                    </button>
-
-                    {childSubgroups.length > 0 && (
-                      <div
-                        style={{
-                          marginLeft: '0.9rem',
-                          paddingLeft: '0.5rem',
-                          borderLeft: '2px solid var(--border)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '0.2rem',
-                          marginTop: '0.2rem',
-                          marginBottom: '0.35rem',
-                        }}
-                      >
-                        {childSubgroups.map((sg) => (
-                          <button
-                            key={sg.id}
-                            type="button"
-                            className={`group-item subgroup ${sg.id === selectedGroupId ? 'active' : ''}`}
-                            style={{ paddingLeft: '0.65rem' }}
-                            onClick={() => {
-                              setSelectedGroupId(sg.id);
-                              setDrawerOpen(false);
-                            }}
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 500 }}>
-                              {sg.icon && <span>{sg.icon}</span>}
-                              {sg.name}
-                            </span>
-                            <span className="badge">{sg.currency}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </aside>
+        <Sidebar
+          user={user}
+          drawerOpen={drawerOpen}
+          groupQuery={groupQuery}
+          pendingCount={pendingTransactions.length}
+          groupTree={groupTree}
+          selectedGroupId={selectedGroupId}
+          onCloseDrawer={() => setDrawerOpen(false)}
+          onOpenCreateGroup={() => setShowCreateGroup(true)}
+          onOpenProfile={() => setShowProfile(true)}
+          onLogout={handleLogout}
+          onGroupQueryChange={setGroupQuery}
+          onOpenPending={() => setShowPendingModal(true)}
+          onSelectGroup={handleSelectGroup}
+        />
 
         <main className="main-content">
+          {errorBanner && (
+            <div className="alert-error row-between" role="alert">
+              <span>{errorBanner}</span>
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                style={{ minHeight: 28, padding: '0.15rem 0.4rem' }}
+                onClick={() => setErrorBanner(null)}
+                aria-label="Dismiss error"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {!activeGroup ? (
             <div className="card empty-state">
               <h2>Welcome to Divide</h2>
@@ -612,113 +508,32 @@ export function App() {
             </div>
           ) : (
             <>
-              <section className="hero-card">
-                <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'wrap' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                      {activeGroup.imageUrl ? (
-                        <img
-                          src={activeGroup.imageUrl}
-                          alt={activeGroup.name}
-                          style={{
-                            width: 40,
-                            height: 40,
-                            borderRadius: 10,
-                            objectFit: 'cover',
-                            border: '2px solid rgba(255,255,255,0.4)',
-                          }}
-                        />
-                      ) : activeGroup.icon ? (
-                        <span style={{ fontSize: '1.6rem', lineHeight: 1 }}>{activeGroup.icon}</span>
-                      ) : null}
-                      <h2 className="hero-title">{activeGroup.name}</h2>
-                      <span
-                        className="badge"
-                        style={{
-                          background: 'rgba(255,255,255,0.18)',
-                          borderColor: 'rgba(255,255,255,0.28)',
-                          color: '#fff',
-                        }}
-                      >
-                        {activeGroup.category}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn hero-btn"
-                        style={{ minHeight: 28, padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                        onClick={() => setShowEditGroup(true)}
-                        aria-label="Edit group"
-                      >
-                        <Pencil size={13} /> Edit
-                      </button>
-                    </div>
-                    {activeGroup.description && (
-                      <p style={{ margin: '0.25rem 0 0', opacity: 0.88, fontSize: '0.88rem' }}>
-                        {activeGroup.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '0.78rem', opacity: 0.85 }}>Your net balance</div>
-                    <div className="hero-balance">
-                      {myBalance
-                        ? `${myBalance.netCents > 0 ? '+' : ''}${myBalance.netAmount} ${activeGroup.currency}`
-                        : `0 ${activeGroup.currency}`}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="hero-actions">
-                  <button
-                    type="button"
-                    className="btn hero-btn-solid"
-                    onClick={() => setShowAddExpense(true)}
-                  >
-                    <Plus size={15} /> Add Expense
-                  </button>
-                  <button
-                    type="button"
-                    className="btn hero-btn"
-                    onClick={() => {
-                      setSharedSmsText('');
-                      setShowSmsModal(true);
-                    }}
-                  >
-                    <MessageSquarePlus size={15} /> From SMS
-                  </button>
-                  <button
-                    type="button"
-                    className="btn hero-btn"
-                    onClick={() => {
-                      setSettlePreset(null);
-                      setShowSettleUp(true);
-                    }}
-                  >
-                    <Scale size={15} /> Settle Up
-                  </button>
-                  <button
-                    type="button"
-                    className="btn hero-btn"
-                    onClick={() => setShowAddMember(true)}
-                  >
-                    <UserPlus size={15} /> Invite / Add
-                  </button>
-                  <button
-                    type="button"
-                    className="btn hero-btn"
-                    onClick={() => setShowCreateSubgroup(true)}
-                  >
-                    <FolderTree size={15} /> Subgroup
-                  </button>
-                </div>
-              </section>
+              <GroupHero
+                group={activeGroup}
+                isAdmin={isCurrentUserAdmin}
+                myBalance={myBalance}
+                onEditGroup={() => setShowEditGroup(true)}
+                onAddExpense={() => {
+                  setEditingExpense(null);
+                  setShowAddExpense(true);
+                }}
+                onOpenSms={() => {
+                  setSharedSmsText('');
+                  setShowSmsModal(true);
+                }}
+                onSettleUp={() => {
+                  setSettlePreset(null);
+                  setShowSettleUp(true);
+                }}
+                onInviteMember={() => setShowAddMember(true)}
+                onCreateSubgroup={() => setShowCreateSubgroup(true)}
+              />
 
               <div className="tabs-bar">
                 <div className="tabs desktop-tabs" role="tablist">
                   {(
                     [
-                      ['expenses', `Expenses (${expenses.length})`],
+                      ['expenses', `Expenses (${totalExpenses})`],
                       ['balances', 'Balances'],
                       ['members', `Members (${members.length})`],
                       ['subgroups', `Subgroups (${subgroups.length})`],
@@ -751,7 +566,10 @@ export function App() {
                       <input
                         type="checkbox"
                         checked={includeSubgroups}
-                        onChange={(e) => setIncludeSubgroups(e.target.checked)}
+                        onChange={(e) => {
+                          setIncludeSubgroups(e.target.checked);
+                          setPage(1);
+                        }}
                       />
                       Include subgroups
                     </label>
@@ -759,328 +577,57 @@ export function App() {
               </div>
 
               {activeTab === 'expenses' && (
-                <div className="stack">
-                  <div className="card" style={{ padding: '0.95rem 1.15rem' }}>
-                    <div className="row-between" style={{ flexWrap: 'wrap', marginBottom: '0.65rem' }}>
-                      <div>
-                        <div className="muted" style={{ fontSize: '0.78rem' }}>
-                          {selectedMonths.length === 0
-                            ? 'All-Time Group Spend'
-                            : `Spend (${selectedMonths.length} ${selectedMonths.length === 1 ? 'month' : 'months'})`}
-                        </div>
-                        <strong style={{ fontSize: '1.2rem' }}>
-                          {totalSpend} {activeGroup.currency}
-                        </strong>
-                      </div>
-
-                      <div style={{ textAlign: 'right' }}>
-                        {editingBudget ? (
-                          <form
-                            style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}
-                            onSubmit={async (e) => {
-                              e.preventDefault();
-                              const val = Number(budgetInput);
-                              if (Number.isFinite(val) && val >= 0) {
-                                const res = await api.updateProfile({ monthlyBudget: val });
-                                setUser(res.user);
-                              }
-                              setEditingBudget(false);
-                            }}
-                          >
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={budgetInput}
-                              onChange={(e) => setBudgetInput(e.target.value)}
-                              style={{ width: 110, padding: '0.35rem 0.5rem' }}
-                              placeholder="Budget"
-                            />
-                            <button type="submit" className="btn btn-primary" style={{ minHeight: 32, padding: '0.25rem 0.6rem' }}>
-                              Save
-                            </button>
-                          </form>
-                        ) : (
-                          <div>
-                            <div className="muted" style={{ fontSize: '0.78rem' }}>
-                              Monthly Budget:{' '}
-                              <strong>
-                                {user.monthlyBudgetCents
-                                  ? `${user.monthlyBudgetCents / 100} ${user.defaultCurrency}`
-                                  : 'Not set'}
-                              </strong>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              style={{ minHeight: 28, padding: '0.2rem 0.55rem', fontSize: '0.75rem', marginTop: '0.2rem' }}
-                              onClick={() => {
-                                setBudgetInput(
-                                  user.monthlyBudgetCents ? String(user.monthlyBudgetCents / 100) : ''
-                                );
-                                setEditingBudget(true);
-                              }}
-                            >
-                              Update Monthly Spend
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {user.monthlyBudgetCents && user.monthlyBudgetCents > 0 ? (
-                      <div
-                        style={{
-                          height: 7,
-                          borderRadius: 999,
-                          background: 'var(--surface-muted)',
-                          overflow: 'hidden',
-                          marginBottom: '0.75rem',
-                        }}
-                      >
-                        <div
-                          style={{
-                            height: '100%',
-                            width: `${Math.min(100, (totalSpend / (user.monthlyBudgetCents / 100)) * 100)}%`,
-                            background:
-                              totalSpend > user.monthlyBudgetCents / 100
-                                ? 'var(--danger)'
-                                : 'var(--primary)',
-                          }}
-                        />
-                      </div>
-                    ) : null}
-
-                    <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
-                      <div className="muted" style={{ fontSize: '0.8rem' }}>
-                        Showing:{' '}
-                        <strong>
-                          {selectedMonths.length === 0
-                            ? 'All Time'
-                            : selectedMonths
-                                .map((m) => recentMonths.find((r) => r.value === m)?.label ?? m)
-                                .join(', ')}
-                        </strong>{' '}
-                        ·{' '}
-                        <strong>
-                          {EXPENSE_CATEGORIES.find((c) => c.id === selectedCategory)?.label ?? 'All'}
-                        </strong>
-                      </div>
-                      <button
-                        type="button"
-                        className={`btn ${filtersOpen ? 'btn-primary' : 'btn-secondary'}`}
-                        style={{ minHeight: 32, padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
-                        onClick={() => setFiltersOpen((prev) => !prev)}
-                      >
-                        <SlidersHorizontal size={13} /> {filtersOpen ? 'Hide Filters' : 'Filters'}
-                      </button>
-                    </div>
-
-                    {filtersOpen && (
-                      <div
-                        style={{
-                          marginTop: '0.75rem',
-                          paddingTop: '0.75rem',
-                          borderTop: '1px solid var(--border)',
-                        }}
-                      >
-                        <div className="muted" style={{ fontSize: '0.74rem', marginBottom: '0.35rem' }}>
-                          Months (select one or multiple)
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.65rem' }}>
-                          <button
-                            type="button"
-                            className={`tab-btn ${selectedMonths.length === 0 ? 'active' : ''}`}
-                            style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
-                            onClick={() => setSelectedMonths([])}
-                          >
-                            All Time
-                          </button>
-                          {recentMonths.map((m) => {
-                            const active = selectedMonths.includes(m.value);
-                            return (
-                              <button
-                                key={m.value}
-                                type="button"
-                                className={`tab-btn ${active ? 'active' : ''}`}
-                                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
-                                onClick={() =>
-                                  setSelectedMonths((prev) =>
-                                    prev.includes(m.value)
-                                      ? prev.filter((x) => x !== m.value)
-                                      : [...prev, m.value]
-                                  )
-                                }
-                              >
-                                {m.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <div className="muted" style={{ fontSize: '0.74rem', marginBottom: '0.35rem' }}>
-                          Category
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                          {EXPENSE_CATEGORIES.map((cat) => (
-                            <button
-                              key={cat.id}
-                              type="button"
-                              className={`tab-btn ${selectedCategory === cat.id ? 'active' : ''}`}
-                              style={{ padding: '0.28rem 0.6rem', fontSize: '0.75rem' }}
-                              onClick={() => setSelectedCategory(cat.id)}
-                            >
-                              {cat.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {expenses.length === 0 ? (
-                    <div className="card empty-state">
-                      <Receipt size={32} style={{ marginBottom: '0.5rem' }} />
-                      <p>No expenses yet in this group.</p>
-                    </div>
-                  ) : (
-                    expenses.map((exp) => (
-                      <div key={exp.id} className="card row-between">
-                        <div>
-                          <div style={{ fontWeight: 600 }}>{exp.description}</div>
-                          <div className="muted">
-                            Paid by{' '}
-                            {exp.paidBy
-                              .map(
-                                (p) =>
-                                  `${memberNameMap.get(p.userId) ?? p.userId} (${p.amount} ${exp.currency})`
-                              )
-                              .join(', ')}{' '}
-                            · {exp.splitType} · {exp.category}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                          <strong>
-                            {exp.amount} {exp.currency}
-                          </strong>
-                          <button
-                            type="button"
-                            className="btn btn-danger-ghost"
-                            onClick={() => handleDeleteExpense(exp.id)}
-                            aria-label={`Delete ${exp.description}`}
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
+                <ExpensesTab
+                  group={activeGroup}
+                  user={user}
+                  expenses={expenses}
+                  totalSpend={totalSpend}
+                  totalSpendByCurrency={totalSpendByCurrency}
+                  page={page}
+                  totalPages={totalPages}
+                  recentMonths={recentMonths}
+                  selectedMonths={selectedMonths}
+                  selectedCategory={selectedCategory}
+                  memberNameMap={memberNameMap}
+                  onMonthsChange={(months) => {
+                    setSelectedMonths(months);
+                    setPage(1);
+                  }}
+                  onCategoryChange={(cat) => {
+                    setSelectedCategory(cat);
+                    setPage(1);
+                  }}
+                  onPageChange={setPage}
+                  onUpdateBudget={handleUpdateBudget}
+                  onEditExpense={(exp) => {
+                    setEditingExpense(exp);
+                    setShowAddExpense(true);
+                  }}
+                  onDeleteExpense={handleDeleteExpense}
+                />
               )}
 
               {activeTab === 'balances' && balanceReport && (
-                <div className="grid-2">
-                  <div className="card">
-                    <h3 style={{ marginTop: 0 }}>Net Member Balances</h3>
-                    <div className="stack">
-                      {balanceReport.balances.map((b) => (
-                        <div key={b.userId} className="row-between">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                            <div className="avatar-circle" style={{ width: 28, height: 28, fontSize: '0.72rem' }}>
-                              {initials(memberNameMap.get(b.userId) ?? b.userId)}
-                            </div>
-                            <span>{memberNameMap.get(b.userId) ?? b.userId}</span>
-                          </div>
-                          <span
-                            className={
-                              b.netCents > 0
-                                ? 'amount-pos'
-                                : b.netCents < 0
-                                  ? 'amount-neg'
-                                  : 'muted'
-                            }
-                          >
-                            {b.netCents > 0 ? '+' : ''}
-                            {b.netAmount} {balanceReport.currency}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="card">
-                    <h3 style={{ marginTop: 0 }}>Suggested Settlements</h3>
-                    {balanceReport.simplifiedDebts.length === 0 ? (
-                      <p className="muted">Everyone is settled up!</p>
-                    ) : (
-                      <div className="stack">
-                        {balanceReport.simplifiedDebts.map((debt, idx) => (
-                          <div key={idx} className="row-between">
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                              <strong>{memberNameMap.get(debt.fromUserId) ?? debt.fromUserId}</strong>
-                              <ArrowRight size={14} />
-                              <strong>{memberNameMap.get(debt.toUserId) ?? debt.toUserId}</strong>
-                            </span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                              <span>
-                                {debt.amount} {balanceReport.currency}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                style={{ padding: '0.3rem 0.65rem', minHeight: 32 }}
-                                onClick={() => {
-                                  setSettlePreset(debt);
-                                  setShowSettleUp(true);
-                                }}
-                              >
-                                Settle
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {settlements.length > 0 && (
-                      <>
-                        <h4 style={{ marginBottom: '0.5rem' }}>Recent Settlements</h4>
-                        <div className="stack">
-                          {settlements.map((s) => (
-                            <div key={s.id} className="muted row-between">
-                              <span>
-                                {memberNameMap.get(s.fromUserId) ?? s.fromUserId} paid{' '}
-                                {memberNameMap.get(s.toUserId) ?? s.toUserId}
-                              </span>
-                              <span>
-                                {s.amount} {s.currency}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
+                <BalancesTab
+                  balanceReport={balanceReport}
+                  settlements={settlements}
+                  memberNameMap={memberNameMap}
+                  onSettleDebt={(debt) => {
+                    setSettlePreset(debt);
+                    setShowSettleUp(true);
+                  }}
+                />
               )}
 
               {activeTab === 'members' && (
-                <div className="card stack">
-                  {members.map((m) => (
-                    <div key={m.userId} className="row-between">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                        <div className="avatar-circle">
-                          {initials(m.user?.name ?? m.userId)}
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 600 }}>{m.user?.name ?? m.userId}</div>
-                          <div className="muted">{m.user?.email}</div>
-                        </div>
-                      </div>
-                      <span className="badge">{m.role}</span>
-                    </div>
-                  ))}
-                </div>
+                <MembersTab
+                  members={members}
+                  invites={invites}
+                  currentUserId={user.id}
+                  isAdmin={isCurrentUserAdmin}
+                  onRemoveMember={handleRemoveMember}
+                  onRevokeInvite={handleRevokeInvite}
+                />
               )}
 
               {activeTab === 'subgroups' && (
@@ -1100,7 +647,7 @@ export function App() {
                         <button
                           type="button"
                           className="btn btn-secondary"
-                          onClick={() => setSelectedGroupId(sg.id)}
+                          onClick={() => handleSelectGroup(sg.id)}
                         >
                           Open
                         </button>
@@ -1188,7 +735,7 @@ export function App() {
         onClose={() => setShowCreateGroup(false)}
         onCreated={(g) => {
           loadGroups();
-          setSelectedGroupId(g.id);
+          handleSelectGroup(g.id);
         }}
       />
 
@@ -1197,10 +744,16 @@ export function App() {
           <EditGroupModal
             open={showEditGroup}
             group={activeGroup}
+            isAdmin={isCurrentUserAdmin}
             onClose={() => setShowEditGroup(false)}
             onUpdated={() => {
               loadGroups();
               loadGroupDetails();
+            }}
+            onArchived={() => {
+              setSelectedGroupId(null);
+              setActiveGroup(null);
+              loadGroups();
             }}
           />
           <CreateSubgroupModal
@@ -1225,7 +778,11 @@ export function App() {
             currency={activeGroup.currency}
             members={members}
             currentUserId={user.id}
-            onClose={() => setShowAddExpense(false)}
+            initialExpense={editingExpense}
+            onClose={() => {
+              setShowAddExpense(false);
+              setEditingExpense(null);
+            }}
             onCreated={loadGroupDetails}
           />
           <SettleUpModal
@@ -1255,13 +812,17 @@ export function App() {
           }}
           onCreated={async (gid) => {
             if (activePendingTx) {
-              await api.markTransactionAdded(activePendingTx.id, gid);
+              try {
+                await api.markTransactionAdded(activePendingTx.id, gid);
+              } catch (err) {
+                reportError(err, 'Failed to mark transaction as added');
+              }
               setActivePendingTx(null);
               loadPendingTransactions();
             }
             sessionStorage.removeItem(PENDING_SMS_KEY);
             setSharedSmsText('');
-            setSelectedGroupId(gid);
+            handleSelectGroup(gid);
             loadGroupDetails();
           }}
         />

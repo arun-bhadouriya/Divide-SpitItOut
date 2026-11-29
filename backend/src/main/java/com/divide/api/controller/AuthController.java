@@ -14,12 +14,19 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     public record RegisterRequest(
             @NotBlank @Size(max = 100) String name,
@@ -86,6 +93,46 @@ public class AuthController {
         String userId = (String) authentication.getPrincipal();
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
-        return Map.of("user", user);
+        return Map.of(
+                "user", user,
+                "hasIngestKey", user.getIngestKeyHash() != null && !user.getIngestKeyHash().isBlank()
+        );
+    }
+
+    @PostMapping("/ingest-key")
+    public Map<String, Object> generateIngestKey(Authentication authentication) {
+        String userId = (String) authentication.getPrincipal();
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+
+        byte[] randomBytes = new byte[24];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        String rawKey = "div_ing_" + Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+        user.setIngestKeyHash(sha256Hex(rawKey));
+        userRepository.save(user);
+
+        return Map.of("ingestKey", rawKey);
+    }
+
+    @DeleteMapping("/ingest-key")
+    public Map<String, Object> revokeIngestKey(Authentication authentication) {
+        String userId = (String) authentication.getPrincipal();
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+
+        user.setIngestKeyHash(null);
+        userRepository.save(user);
+
+        return Map.of("revoked", true);
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 }

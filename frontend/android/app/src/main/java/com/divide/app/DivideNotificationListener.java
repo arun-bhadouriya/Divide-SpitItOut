@@ -7,13 +7,16 @@ import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
@@ -24,14 +27,18 @@ public class DivideNotificationListener extends NotificationListenerService {
     public static final String PREFS_NAME = "divide_native_prefs";
     public static final String KEY_API_URL = "transaction_api_url";
     public static final String KEY_AUTH_TOKEN = "auth_token";
+    private static final String KEY_RETRY_QUEUE = "retry_queue_json";
+    private static final int MAX_RECENT_DEDUP = 20;
+    private static final long DEDUP_WINDOW_MS = 30_000L;
+    private static final int MAX_RETRY_QUEUE = 25;
 
-    private static final Pattern OTP_PATTERN = Pattern.compile(
-            "\\b(otp|one time password|verification code|do not share|login code|cvv)\\b",
+    private static final Pattern OTP_OR_IGNORED_PATTERN = Pattern.compile(
+            "\\b(otp|one time password|verification code|do not share|login code|cvv|credited|refunded|cashback|is due|minimum due|payment due|bill generated)\\b",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern DEBIT_PATTERN = Pattern.compile(
-            "\\b(debited|spent|paid|charged|sent|withdrawn|purchase|payment|upi)\\b",
+            "\\b(debited|spent|paid|charged|sent|withdrawn|purchase|payment of|txn of)\\b",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -41,8 +48,18 @@ public class DivideNotificationListener extends NotificationListenerService {
     );
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private String lastText = "";
-    private long lastSentAtMs = 0L;
+    private final Map<String, Long> recentNotifications = new LinkedHashMap<>(MAX_RECENT_DEDUP + 1, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_RECENT_DEDUP;
+        }
+    };
+
+    @Override
+    public void onDestroy() {
+        executor.shutdownNow();
+        super.onDestroy();
+    }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
@@ -67,17 +84,19 @@ public class DivideNotificationListener extends NotificationListenerService {
         String combined = (title.isEmpty() ? body : (title + " - " + body)).trim();
         if (combined.isEmpty()) return;
 
-        // Pre-filter locally: only debit-like alerts with an amount, never OTPs
-        if (OTP_PATTERN.matcher(combined).find()) return;
+        // Pre-filter locally: only debit-like alerts with an amount, never OTPs or credits
+        if (OTP_OR_IGNORED_PATTERN.matcher(combined).find()) return;
         if (!DEBIT_PATTERN.matcher(combined).find()) return;
         if (!AMOUNT_PATTERN.matcher(combined).find()) return;
 
         long now = System.currentTimeMillis();
-        if (combined.equals(lastText) && (now - lastSentAtMs) < 5000L) {
-            return;
+        synchronized (recentNotifications) {
+            Long previous = recentNotifications.get(combined);
+            if (previous != null && (now - previous) < DEDUP_WINDOW_MS) {
+                return;
+            }
+            recentNotifications.put(combined, now);
         }
-        lastText = combined;
-        lastSentAtMs = now;
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String apiBase = prefs.getString(KEY_API_URL, "");
@@ -91,10 +110,48 @@ public class DivideNotificationListener extends NotificationListenerService {
                 ? "ANDROID:" + sbn.getPackageName().toUpperCase(Locale.ROOT)
                 : "ANDROID_NOTIFICATION";
 
-        executor.execute(() -> postTransaction(endpoint, token, combined, pkgSource));
+        executor.execute(() -> processWithRetryQueue(endpoint, token, combined, pkgSource));
     }
 
-    private void postTransaction(String endpoint, String token, String rawText, String source) {
+    private void processWithRetryQueue(String endpoint, String token, String rawText, String source) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        JSONArray queue = new JSONArray();
+        try {
+            queue = new JSONArray(prefs.getString(KEY_RETRY_QUEUE, "[]"));
+        } catch (Exception ignored) {
+        }
+
+        try {
+            JSONObject current = new JSONObject();
+            current.put("rawText", rawText);
+            current.put("source", source);
+            queue.put(current);
+        } catch (Exception ignored) {
+            return;
+        }
+
+        JSONArray remaining = new JSONArray();
+        boolean authRejected = false;
+        for (int i = 0; i < queue.length(); i++) {
+            JSONObject item = queue.optJSONObject(i);
+            if (item == null) continue;
+            if (authRejected) {
+                if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
+                continue;
+            }
+            int code = postPayload(endpoint, token, item);
+            if (code == 401 || code == 403) {
+                authRejected = true;
+                if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
+            } else if (code < 200 || code >= 300) {
+                if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
+            }
+        }
+
+        prefs.edit().putString(KEY_RETRY_QUEUE, remaining.toString()).apply();
+    }
+
+    private int postPayload(String endpoint, String token, JSONObject payload) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(endpoint);
@@ -104,11 +161,11 @@ public class DivideNotificationListener extends NotificationListenerService {
             conn.setReadTimeout(8000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + token);
-
-            JSONObject payload = new JSONObject();
-            payload.put("rawText", rawText);
-            payload.put("source", source);
+            if (token.startsWith("div_ing_")) {
+                conn.setRequestProperty("X-Ingest-Key", token);
+            } else {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
 
             byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {
@@ -117,8 +174,10 @@ public class DivideNotificationListener extends NotificationListenerService {
 
             int code = conn.getResponseCode();
             Log.d(TAG, "Ingested debit notification -> HTTP " + code);
+            return code;
         } catch (Exception ex) {
             Log.w(TAG, "Failed to post detected notification: " + ex.getMessage());
+            return -1;
         } finally {
             if (conn != null) {
                 conn.disconnect();

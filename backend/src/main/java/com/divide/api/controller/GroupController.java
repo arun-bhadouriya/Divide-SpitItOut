@@ -8,6 +8,7 @@ import com.divide.api.repository.ActivityLogRepository;
 import com.divide.api.repository.GroupRepository;
 import com.divide.api.repository.UserRepository;
 import com.divide.api.service.ActivityService;
+import com.divide.api.service.BalanceService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -41,7 +42,8 @@ public class GroupController {
             Group.Category category,
             @Size(min = 3, max = 3) String currency,
             @Size(max = 16) String icon,
-            @Size(max = 500) String imageUrl
+            @Size(max = 500) String imageUrl,
+            Boolean simplifyDebts
     ) {}
 
     public record CreateSubgroupRequest(
@@ -64,17 +66,20 @@ public class GroupController {
     private final UserRepository userRepository;
     private final ActivityLogRepository activityLogRepository;
     private final ActivityService activityService;
+    private final BalanceService balanceService;
 
     public GroupController(
             GroupRepository groupRepository,
             UserRepository userRepository,
             ActivityLogRepository activityLogRepository,
-            ActivityService activityService
+            ActivityService activityService,
+            BalanceService balanceService
     ) {
         this.groupRepository = groupRepository;
         this.userRepository = userRepository;
         this.activityLogRepository = activityLogRepository;
         this.activityService = activityService;
+        this.balanceService = balanceService;
     }
 
     private boolean isMember(Group group, String userId) {
@@ -86,8 +91,15 @@ public class GroupController {
                 .anyMatch(m -> m.getUserId().equals(userId) && m.getRole() == Group.Role.ADMIN);
     }
 
+    private void assertAdmin(Group group, String userId) {
+        if (!isAdmin(group, userId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only group admins can perform this action");
+        }
+    }
+
     public Group getAuthorizedGroup(String groupId, String userId) {
         Group group = groupRepository.findById(groupId)
+                .filter(g -> !g.isArchived())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "GROUP_NOT_FOUND", "Group not found"));
         if (!isMember(group, userId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You are not a member of this group");
@@ -216,6 +228,7 @@ public class GroupController {
     ) {
         String actorId = (String) auth.getPrincipal();
         Group group = getAuthorizedGroup(groupId, actorId);
+        assertAdmin(group, actorId);
 
         if (req.name() != null && !req.name().isBlank()) {
             group.setName(req.name().trim());
@@ -235,6 +248,9 @@ public class GroupController {
         if (req.imageUrl() != null) {
             group.setImageUrl(req.imageUrl().isBlank() ? null : req.imageUrl().trim());
         }
+        if (req.simplifyDebts() != null) {
+            group.setSimplifyDebts(req.simplifyDebts());
+        }
 
         group = groupRepository.save(group);
         activityService.log(
@@ -248,6 +264,38 @@ public class GroupController {
         );
 
         return Map.of("group", group);
+    }
+
+    @DeleteMapping("/{groupId}")
+    public Map<String, String> archiveGroup(@PathVariable String groupId, Authentication auth) {
+        String actorId = (String) auth.getPrincipal();
+        Group group = getAuthorizedGroup(groupId, actorId);
+        assertAdmin(group, actorId);
+
+        boolean hasUnsettled = balanceService.calculateGroupBalances(group.getId(), true)
+                .currencyBalances().stream()
+                .anyMatch(cb -> !cb.simplifiedDebts().isEmpty());
+        if (hasUnsettled) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "UNSETTLED_BALANCES",
+                    "Settle all group balances before archiving this group"
+            );
+        }
+
+        group.setArchived(true);
+        groupRepository.save(group);
+        activityService.log(
+                group.getId(),
+                actorId,
+                ActivityLog.Action.GROUP_ARCHIVED,
+                "group",
+                group.getId(),
+                "Archived group \"" + group.getName() + "\"",
+                null
+        );
+
+        return Map.of("message", "Group archived");
     }
 
     // 3a. Fetch members of a group
@@ -264,7 +312,8 @@ public class GroupController {
                     item.put("userId", m.getUserId());
                     item.put("role", m.getRole());
                     item.put("joinedAt", m.getJoinedAt());
-                    item.put("user", userMap.get(m.getUserId()));
+                    User u = userMap.get(m.getUserId());
+                    item.put("user", u != null ? UserController.toPublicUser(u) : null);
                     return item;
                 })
                 .toList();
@@ -281,6 +330,11 @@ public class GroupController {
     ) {
         String actorId = (String) auth.getPrincipal();
         Group group = getAuthorizedGroup(groupId, actorId);
+
+        Group.Role role = req.role() != null ? req.role() : Group.Role.MEMBER;
+        if (role == Group.Role.ADMIN) {
+            assertAdmin(group, actorId);
+        }
 
         Set<String> idsToAdd = new LinkedHashSet<>();
         if (req.userId() != null && !req.userId().isBlank()) idsToAdd.add(req.userId().trim());
@@ -301,7 +355,6 @@ public class GroupController {
         }
 
         List<String> addedNames = new ArrayList<>();
-        Group.Role role = req.role() != null ? req.role() : Group.Role.MEMBER;
         for (User u : users) {
             if (!isMember(group, u.getId())) {
                 group.getMembers().add(new Group.Member(u.getId(), role));
@@ -339,6 +392,25 @@ public class GroupController {
         }
         if (!isMember(group, userId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND", "User is not a member of this group");
+        }
+
+        long remainingAdmins = group.getMembers().stream()
+                .filter(m -> !m.getUserId().equals(userId) && m.getRole() == Group.Role.ADMIN)
+                .count();
+        if (remainingAdmins == 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "LAST_ADMIN", "Cannot remove the last admin from the group");
+        }
+
+        boolean hasUnsettledBalance = balanceService.calculateGroupBalances(group.getId(), false)
+                .currencyBalances().stream()
+                .flatMap(cb -> cb.balances().stream())
+                .anyMatch(b -> b.userId().equals(userId) && b.netCents() != 0);
+        if (hasUnsettledBalance) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "UNSETTLED_BALANCE",
+                    "Cannot remove a member with an unsettled balance"
+            );
         }
 
         group.getMembers().removeIf(m -> m.getUserId().equals(userId));

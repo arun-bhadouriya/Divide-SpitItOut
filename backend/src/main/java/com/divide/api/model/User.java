@@ -22,6 +22,10 @@ public class User {
     @JsonIgnore
     private String passwordHash;
 
+    @JsonIgnore
+    @Indexed(sparse = true)
+    private String ingestKeyHash;
+
     private String avatarUrl;
 
     private String defaultCurrency = "USD";
@@ -44,6 +48,9 @@ public class User {
 
     public String getPasswordHash() { return passwordHash; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+
+    public String getIngestKeyHash() { return ingestKeyHash; }
+    public void setIngestKeyHash(String ingestKeyHash) { this.ingestKeyHash = ingestKeyHash; }
 
     public String getAvatarUrl() { return avatarUrl; }
     public void setAvatarUrl(String avatarUrl) { this.avatarUrl = avatarUrl; }

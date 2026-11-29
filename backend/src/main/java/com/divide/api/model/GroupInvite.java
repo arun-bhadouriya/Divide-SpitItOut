@@ -10,7 +10,7 @@ import java.time.Instant;
 @Document(collection = "group_invites")
 public class GroupInvite {
     public enum Status {
-        PENDING, ACCEPTED, EXPIRED
+        PENDING, ACCEPTED, EXPIRED, REVOKED
     }
 
     @Id

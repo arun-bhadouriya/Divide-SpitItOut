@@ -33,7 +33,7 @@ function detectCategory(text: string): ParsedSmsExpense['category'] {
 
 function cleanMerchant(raw: string): string {
   return raw
-    .replace(/\b(on|via|using|from|ref|txn|upi|avl|bal|balance|info)\b.*$/i, '')
+    .replace(/\b(on|for|via|using|from|ref|txn|upi|avl|bal|balance|info)\b.*$/i, '')
     .replace(/[^a-zA-Z0-9\s&'.-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

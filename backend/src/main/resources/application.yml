@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: divide-api
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
   data:
     mongodb:
       uri: ${MONGODB_URI:mongodb://127.0.0.1:27017/divide}
@@ -31,3 +35,4 @@ app:
     expiration-ms: ${JWT_EXPIRATION_MS:604800000}
   cors:
     allowed-origins: ${CORS_ORIGINS:http://localhost:5173,http://localhost:3000}
+    allow-localhost-patterns: ${CORS_ALLOW_LOCALHOST:true}

@@ -2,12 +2,14 @@ package com.divide.transactions.model;
 
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
 @Document(collection = "detected_transactions")
+@CompoundIndex(name = "user_status_created_idx", def = "{'userId': 1, 'status': 1, 'createdAt': -1}")
 public class DetectedTransaction {
     public enum Status {
         PENDING, ADDED, DISMISSED
@@ -27,6 +29,9 @@ public class DetectedTransaction {
     private String source = "ANDROID_NOTIFICATION";
     private Status status = Status.PENDING;
     private String addedGroupId;
+
+    @Indexed
+    private String fingerprint;
 
     @CreatedDate
     private Instant createdAt;
@@ -60,6 +65,9 @@ public class DetectedTransaction {
 
     public String getAddedGroupId() { return addedGroupId; }
     public void setAddedGroupId(String addedGroupId) { this.addedGroupId = addedGroupId; }
+
+    public String getFingerprint() { return fingerprint; }
+    public void setFingerprint(String fingerprint) { this.fingerprint = fingerprint; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

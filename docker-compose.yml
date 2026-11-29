@@ -1,0 +1,34 @@
+services:
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  backend:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/divide
+      JWT_SECRET: ${JWT_SECRET:-replace-with-a-secure-32-plus-char-secret-for-docker}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      - mongodb
+
+  transaction-service:
+    build: ./transaction-service
+    ports:
+      - "8081:8081"
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/divide
+      JWT_SECRET: ${JWT_SECRET:-replace-with-a-secure-32-plus-char-secret-for-docker}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    depends_on:
+      - mongodb
+
+volumes:
+  mongo_data:

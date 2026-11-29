@@ -7,14 +7,20 @@ import com.divide.api.model.Group;
 import com.divide.api.repository.ExpenseRepository;
 import com.divide.api.repository.GroupRepository;
 import com.divide.api.service.ActivityService;
+import com.divide.api.service.BalanceService;
 import com.divide.api.service.SplitService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
-import org.springframework.data.domain.Page;
+import org.bson.Document;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -23,8 +29,9 @@ import org.springframework.web.bind.annotation.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.YearMonth;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/groups/{groupId}/expenses")
@@ -59,23 +66,26 @@ public class ExpenseController {
     ) {}
 
     private final GroupController groupController;
-    private final GroupRepository groupRepository;
     private final ExpenseRepository expenseRepository;
     private final SplitService splitService;
+    private final BalanceService balanceService;
     private final ActivityService activityService;
+    private final MongoTemplate mongoTemplate;
 
     public ExpenseController(
             GroupController groupController,
-            GroupRepository groupRepository,
             ExpenseRepository expenseRepository,
             SplitService splitService,
-            ActivityService activityService
+            BalanceService balanceService,
+            ActivityService activityService,
+            MongoTemplate mongoTemplate
     ) {
         this.groupController = groupController;
-        this.groupRepository = groupRepository;
         this.expenseRepository = expenseRepository;
         this.splitService = splitService;
+        this.balanceService = balanceService;
         this.activityService = activityService;
+        this.mongoTemplate = mongoTemplate;
     }
 
     private Map<String, Object> formatExpense(Expense e) {
@@ -136,7 +146,9 @@ public class ExpenseController {
         Expense expense = new Expense();
         expense.setGroupId(group.getId());
         expense.setDescription(req.description().trim());
-        expense.setCategory(req.category() != null ? req.category().trim() : "general");
+        expense.setCategory(req.category() != null && !req.category().isBlank()
+                ? req.category().trim().toLowerCase(Locale.ROOT)
+                : "general");
         expense.setAmountCents(amountCents);
         expense.setCurrency(req.currency() != null ? req.currency().toUpperCase(Locale.ROOT) : group.getCurrency());
         expense.setPaidBy(payers);
@@ -169,6 +181,7 @@ public class ExpenseController {
             @RequestParam(defaultValue = "50") int limit,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String months,
+            @RequestParam(defaultValue = "UTC") String tz,
             @RequestParam(defaultValue = "false") boolean includeSubgroups,
             Authentication auth
     ) {
@@ -176,12 +189,14 @@ public class ExpenseController {
         int safePage = Math.max(page, 1);
         int safeLimit = Math.min(Math.max(limit, 1), 100);
 
-        List<String> groupIds = new ArrayList<>();
-        groupIds.add(group.getId());
-        if (includeSubgroups) {
-            groupRepository.findByParentGroupIdAndArchivedFalseOrderByCreatedAtAsc(group.getId())
-                    .forEach(sg -> groupIds.add(sg.getId()));
+        ZoneId zoneId;
+        try {
+            zoneId = ZoneId.of(tz);
+        } catch (Exception ex) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TIMEZONE", "Invalid timezone: " + tz);
         }
+
+        List<String> groupIds = balanceService.collectGroupIds(group, includeSubgroups);
 
         Set<YearMonth> selectedMonths = new HashSet<>();
         if (months != null && !months.isBlank()) {
@@ -199,29 +214,59 @@ public class ExpenseController {
 
         String catFilter = (category != null && !category.isBlank()) ? category.trim().toLowerCase(Locale.ROOT) : null;
 
-        List<Expense> filtered = expenseRepository.findByGroupIdInAndDeletedFalse(groupIds).stream()
-                .filter(e -> catFilter == null || (e.getCategory() != null && e.getCategory().toLowerCase(Locale.ROOT).equals(catFilter)))
-                .filter(e -> {
-                    if (selectedMonths.isEmpty()) return true;
-                    Instant d = e.getDate() != null ? e.getDate() : e.getCreatedAt();
-                    if (d == null) return false;
-                    YearMonth ym = YearMonth.from(d.atZone(ZoneOffset.UTC));
-                    return selectedMonths.contains(ym);
-                })
-                .sorted(Comparator.comparing(Expense::getDate, Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(Expense::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
+        List<Criteria> criteriaList = new ArrayList<>();
+        criteriaList.add(Criteria.where("groupId").in(groupIds));
+        criteriaList.add(Criteria.where("deleted").is(false));
+        if (catFilter != null) {
+            criteriaList.add(Criteria.where("category").regex("^" + Pattern.quote(catFilter) + "$", "i"));
+        }
+        if (!selectedMonths.isEmpty()) {
+            List<Criteria> monthCriteria = new ArrayList<>();
+            for (YearMonth ym : selectedMonths) {
+                Instant start = ym.atDay(1).atStartOfDay(zoneId).toInstant();
+                Instant end = ym.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant();
+                monthCriteria.add(Criteria.where("date").gte(start).lt(end));
+                monthCriteria.add(new Criteria().andOperator(
+                        Criteria.where("date").is(null),
+                        Criteria.where("createdAt").gte(start).lt(end)
+                ));
+            }
+            criteriaList.add(new Criteria().orOperator(monthCriteria.toArray(new Criteria[0])));
+        }
+        Criteria combined = new Criteria().andOperator(criteriaList.toArray(new Criteria[0]));
 
-        long totalSpendCents = filtered.stream().mapToLong(Expense::getAmountCents).sum();
-        int total = filtered.size();
-        int fromIdx = Math.min((safePage - 1) * safeLimit, total);
-        int toIdx = Math.min(fromIdx + safeLimit, total);
-        List<Expense> pageItems = filtered.subList(fromIdx, toIdx);
+        long total = mongoTemplate.count(new Query(combined), Expense.class);
+        Query pagedQuery = new Query(combined).with(PageRequest.of(
+                safePage - 1,
+                safeLimit,
+                Sort.by(Sort.Direction.DESC, "date", "createdAt")
+        ));
+        List<Expense> pageItems = mongoTemplate.find(pagedQuery, Expense.class);
+
+        Aggregation agg = Aggregation.newAggregation(
+                Aggregation.match(combined),
+                Aggregation.group("currency").sum("amountCents").as("totalCents")
+        );
+        List<Document> aggDocs = mongoTemplate.aggregate(agg, "expenses", Document.class).getMappedResults();
+
+        String primaryCurrency = group.getCurrency() != null ? group.getCurrency().toUpperCase(Locale.ROOT) : "USD";
+        Map<String, BigDecimal> totalSpendByCurrency = new LinkedHashMap<>();
+        long primarySpendCents = 0L;
+        for (Document doc : aggDocs) {
+            String curr = doc.getString("_id");
+            String normCurr = curr != null ? curr.toUpperCase(Locale.ROOT) : primaryCurrency;
+            long cents = doc.get("totalCents") instanceof Number n ? n.longValue() : 0L;
+            totalSpendByCurrency.put(normCurr, splitService.fromCents(cents));
+            if (normCurr.equals(primaryCurrency)) {
+                primarySpendCents += cents;
+            }
+        }
 
         return Map.of(
                 "expenses", pageItems.stream().map(this::formatExpense).toList(),
-                "totalSpendCents", totalSpendCents,
-                "totalSpend", splitService.fromCents(totalSpendCents),
+                "totalSpendCents", primarySpendCents,
+                "totalSpend", splitService.fromCents(primarySpendCents),
+                "totalSpendByCurrency", totalSpendByCurrency,
                 "pagination", Map.of(
                         "page", safePage,
                         "limit", safeLimit,
@@ -256,10 +301,13 @@ public class ExpenseController {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "EXPENSE_NOT_FOUND", "Expense not found"));
 
         long nextAmountCents = req.amount() != null ? splitService.toCents(req.amount()) : expense.getAmountCents();
+        if (nextAmountCents <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AMOUNT", "Amount must be greater than zero");
+        }
         Expense.SplitType nextSplitType = req.splitType() != null ? req.splitType() : expense.getSplitType();
 
-        if (req.description() != null) expense.setDescription(req.description().trim());
-        if (req.category() != null) expense.setCategory(req.category().trim());
+        if (req.description() != null && !req.description().isBlank()) expense.setDescription(req.description().trim());
+        if (req.category() != null && !req.category().isBlank()) expense.setCategory(req.category().trim().toLowerCase(Locale.ROOT));
         if (req.currency() != null) expense.setCurrency(req.currency().toUpperCase(Locale.ROOT));
         if (req.date() != null) expense.setDate(req.date());
         if (req.notes() != null) expense.setNotes(req.notes());

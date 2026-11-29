@@ -2,6 +2,7 @@ package com.divide.api.model;
 
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -9,10 +10,12 @@ import java.time.Instant;
 import java.util.Map;
 
 @Document(collection = "activity_logs")
+@CompoundIndex(name = "group_created_idx", def = "{'groupId': 1, 'createdAt': -1}")
 public class ActivityLog {
     public enum Action {
         GROUP_CREATED,
         GROUP_UPDATED,
+        GROUP_ARCHIVED,
         SUBGROUP_CREATED,
         MEMBER_ADDED,
         MEMBER_REMOVED,
