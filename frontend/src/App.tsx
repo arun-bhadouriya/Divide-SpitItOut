@@ -30,12 +30,20 @@ import {
   EditGroupModal,
 } from './components/GroupModals';
 import { InstallPwaBanner } from './components/InstallPwaBanner';
+import { AndroidAutoDetectBanner } from './components/AndroidAutoDetectBanner';
+import { AndroidMicroserviceModal } from './components/AndroidMicroserviceModal';
 import { MembersTab } from './components/MembersTab';
 import { PendingTransactionsModal } from './components/PendingTransactionsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
 import { syncNativeTransactionListener } from './native/transactionListener';
+import {
+  getAndroidCompanionPref,
+  isAndroidWebBrowser,
+  setAndroidCompanionPref,
+  type AndroidCompanionPref,
+} from './utils/androidCompanion';
 import type {
   ActivityLog,
   DetectedTransaction,
@@ -98,6 +106,10 @@ export function App() {
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [pendingTransactions, setPendingTransactions] = useState<DetectedTransaction[]>([]);
   const [showPendingModal, setShowPendingModal] = useState(false);
+  const [showAndroidSetupModal, setShowAndroidSetupModal] = useState(false);
+  const [androidPref, setAndroidPref] = useState<AndroidCompanionPref>(() =>
+    getAndroidCompanionPref()
+  );
   const [activePendingTx, setActivePendingTx] = useState<DetectedTransaction | null>(null);
 
   const [groups, setGroups] = useState<Group[]>([]);
@@ -477,6 +489,16 @@ export function App() {
         />
 
         <main className="main-content">
+          {isAndroidWebBrowser() && androidPref === null && !getStoredIngestKey() && (
+            <AndroidAutoDetectBanner
+              onEnableNow={() => setShowAndroidSetupModal(true)}
+              onEnableLater={() => {
+                setAndroidCompanionPref('later');
+                setAndroidPref('later');
+              }}
+            />
+          )}
+
           {errorBanner && (
             <div className="alert-error row-between" role="alert">
               <span>{errorBanner}</span>
@@ -728,6 +750,7 @@ export function App() {
         user={user}
         onClose={() => setShowProfile(false)}
         onUpdated={(updatedUser) => setUser(updatedUser)}
+        onOpenAndroidSetup={() => setShowAndroidSetupModal(true)}
       />
 
       <CreateGroupModal
@@ -833,12 +856,21 @@ export function App() {
         transactions={pendingTransactions}
         onClose={() => setShowPendingModal(false)}
         onRefresh={loadPendingTransactions}
+        onOpenAndroidSetup={() => setShowAndroidSetupModal(true)}
         onAddToGroup={(tx) => {
           setShowPendingModal(false);
           setActivePendingTx(tx);
           setSharedSmsText(tx.rawText);
           setShowSmsModal(true);
         }}
+      />
+
+      <AndroidMicroserviceModal
+        open={showAndroidSetupModal}
+        userName={user.name}
+        onClose={() => setShowAndroidSetupModal(false)}
+        onEnabledChange={() => setAndroidPref(getAndroidCompanionPref())}
+        onOpenDetectedDebits={() => setShowPendingModal(true)}
       />
     </div>
   );

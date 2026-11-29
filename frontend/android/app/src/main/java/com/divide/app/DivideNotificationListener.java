@@ -27,6 +27,12 @@ public class DivideNotificationListener extends NotificationListenerService {
     public static final String PREFS_NAME = "divide_native_prefs";
     public static final String KEY_API_URL = "transaction_api_url";
     public static final String KEY_AUTH_TOKEN = "auth_token";
+    public static final String KEY_ENABLED = "listener_enabled";
+    public static final String KEY_WEB_URL = "web_app_url";
+    public static final String KEY_USER_LABEL = "user_label";
+    public static final String KEY_SENT_COUNT = "sent_count";
+    public static final String KEY_LAST_STATUS = "last_status";
+    public static final String KEY_LAST_EVENT_AT = "last_event_at";
     private static final String KEY_RETRY_QUEUE = "retry_queue_json";
     private static final int MAX_RECENT_DEDUP = 20;
     private static final long DEDUP_WINDOW_MS = 30_000L;
@@ -99,6 +105,9 @@ public class DivideNotificationListener extends NotificationListenerService {
         }
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ENABLED, true)) {
+            return;
+        }
         String apiBase = prefs.getString(KEY_API_URL, "");
         String token = prefs.getString(KEY_AUTH_TOKEN, "");
         if (apiBase == null || apiBase.isBlank() || token == null || token.isBlank()) {
@@ -110,28 +119,55 @@ public class DivideNotificationListener extends NotificationListenerService {
                 ? "ANDROID:" + sbn.getPackageName().toUpperCase(Locale.ROOT)
                 : "ANDROID_NOTIFICATION";
 
-        executor.execute(() -> processWithRetryQueue(endpoint, token, combined, pkgSource));
+        executor.execute(() -> processWithRetryQueue(this, endpoint, token, combined, pkgSource));
     }
 
-    private void processWithRetryQueue(String endpoint, String token, String rawText, String source) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+    public static int getRetryQueueCount(android.content.Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        try {
+            return new JSONArray(prefs.getString(KEY_RETRY_QUEUE, "[]")).length();
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    public static int flushQueue(android.content.Context context, String apiBase, String token) {
+        if (apiBase == null || apiBase.isBlank() || token == null || token.isBlank()) {
+            return -1;
+        }
+        String endpoint = apiBase.replaceAll("/+$", "") + "/api/transactions/ingest";
+        return processWithRetryQueue(context, endpoint, token, null, null);
+    }
+
+    private static synchronized int processWithRetryQueue(
+            android.content.Context context,
+            String endpoint,
+            String token,
+            String rawText,
+            String source
+    ) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         JSONArray queue = new JSONArray();
         try {
             queue = new JSONArray(prefs.getString(KEY_RETRY_QUEUE, "[]"));
         } catch (Exception ignored) {
         }
 
-        try {
-            JSONObject current = new JSONObject();
-            current.put("rawText", rawText);
-            current.put("source", source);
-            queue.put(current);
-        } catch (Exception ignored) {
-            return;
+        if (rawText != null && !rawText.isBlank()) {
+            try {
+                JSONObject current = new JSONObject();
+                current.put("rawText", rawText);
+                current.put("source", source != null ? source : "ANDROID_NOTIFICATION");
+                queue.put(current);
+            } catch (Exception ignored) {
+                return -1;
+            }
         }
 
         JSONArray remaining = new JSONArray();
         boolean authRejected = false;
+        int sentNow = 0;
+        int lastCode = 200;
         for (int i = 0; i < queue.length(); i++) {
             JSONObject item = queue.optJSONObject(i);
             if (item == null) continue;
@@ -140,25 +176,47 @@ public class DivideNotificationListener extends NotificationListenerService {
                 continue;
             }
             int code = postPayload(endpoint, token, item);
+            lastCode = code;
             if (code == 401 || code == 403) {
                 authRejected = true;
                 if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
             } else if (code < 200 || code >= 300) {
                 if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
+            } else {
+                sentNow++;
             }
         }
 
-        prefs.edit().putString(KEY_RETRY_QUEUE, remaining.toString()).apply();
+        int totalSent = prefs.getInt(KEY_SENT_COUNT, 0) + sentNow;
+        String statusMsg;
+        if (authRejected) {
+            statusMsg = "Auth rejected (HTTP " + lastCode + ") — re-pair with a fresh ingest key";
+        } else if (remaining.length() > 0) {
+            statusMsg = "Queued " + remaining.length() + " item(s) for retry (HTTP " + lastCode + ")";
+        } else if (sentNow > 0) {
+            statusMsg = "Delivered " + sentNow + " debit alert(s) (HTTP " + lastCode + ")";
+        } else {
+            statusMsg = prefs.getString(KEY_LAST_STATUS, "Ready");
+        }
+
+        prefs.edit()
+                .putString(KEY_RETRY_QUEUE, remaining.toString())
+                .putInt(KEY_SENT_COUNT, totalSent)
+                .putString(KEY_LAST_STATUS, statusMsg)
+                .putLong(KEY_LAST_EVENT_AT, System.currentTimeMillis())
+                .apply();
+        return lastCode;
     }
 
-    private int postPayload(String endpoint, String token, JSONObject payload) {
+    public static int postPayload(String endpoint, String token, JSONObject payload) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
+            // Allow up to 45s for Render free-tier cold starts on first wake-up
+            conn.setConnectTimeout(45000);
+            conn.setReadTimeout(45000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             if (token.startsWith("div_ing_")) {

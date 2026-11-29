@@ -1,6 +1,9 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { api, ApiError, resolveMediaUrl } from '../api/client';
+import { Smartphone } from 'lucide-react';
+import { api, ApiError, getStoredIngestKey, resolveMediaUrl } from '../api/client';
+import { isAndroidNativeApp } from '../native/transactionListener';
 import type { User } from '../types';
+import { getAndroidCompanionPref } from '../utils/androidCompanion';
 import { uploadCompressedImage } from '../utils/imageUpload';
 import { Modal } from './Modal';
 
@@ -9,11 +12,18 @@ interface ProfileModalProps {
   user: User;
   onClose: () => void;
   onUpdated: (user: User) => void;
+  onOpenAndroidSetup?: () => void;
 }
 
 const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
-export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalProps) {
+export function ProfileModal({
+  open,
+  user,
+  onClose,
+  onUpdated,
+  onOpenAndroidSetup,
+}: ProfileModalProps) {
   const [name, setName] = useState(user.name);
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? '');
   const [currency, setCurrency] = useState(user.defaultCurrency || 'USD');
@@ -192,6 +202,46 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
             />
           </div>
         </div>
+
+        {!isAndroidNativeApp() && onOpenAndroidSetup && (
+          <div
+            className="card"
+            style={{
+              marginBottom: '1rem',
+              padding: '0.75rem 0.9rem',
+              background: 'var(--surface-muted)',
+            }}
+          >
+            <div className="row-between" style={{ gap: '0.6rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Smartphone size={16} />
+                <div>
+                  <strong style={{ fontSize: '0.84rem' }}>Android Transaction Microservice</strong>
+                  <div className="muted" style={{ fontSize: '0.75rem' }}>
+                    {getAndroidCompanionPref() === 'enabled' && getStoredIngestKey()
+                      ? 'Paired & enabled for background debit detection'
+                      : getAndroidCompanionPref() === 'later'
+                        ? 'Deferred — enable anytime to auto-detect debits'
+                        : 'Not enabled yet'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ minHeight: 32, padding: '0.25rem 0.65rem', fontSize: '0.76rem' }}
+                onClick={() => {
+                  onClose();
+                  onOpenAndroidSetup();
+                }}
+              >
+                {getAndroidCompanionPref() === 'enabled' && getStoredIngestKey()
+                  ? 'Manage'
+                  : 'Enable'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="row-between">
           <button type="button" className="btn btn-secondary" onClick={onClose}>

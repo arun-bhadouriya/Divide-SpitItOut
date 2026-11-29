@@ -13,6 +13,10 @@ import {
   openNotificationAccessSettings,
   syncNativeTransactionListener,
 } from '../native/transactionListener';
+import {
+  getAndroidCompanionPref,
+  isAndroidWebBrowser,
+} from '../utils/androidCompanion';
 import type { DetectedTransaction } from '../types';
 import { Modal } from './Modal';
 
@@ -22,6 +26,7 @@ interface PendingTransactionsModalProps {
   onClose: () => void;
   onAddToGroup: (tx: DetectedTransaction) => void;
   onRefresh: () => void;
+  onOpenAndroidSetup?: () => void;
 }
 
 export function PendingTransactionsModal({
@@ -30,6 +35,7 @@ export function PendingTransactionsModal({
   onClose,
   onAddToGroup,
   onRefresh,
+  onOpenAndroidSetup,
 }: PendingTransactionsModalProps) {
   const [testSms, setTestSms] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -39,6 +45,8 @@ export function PendingTransactionsModal({
   const [ingestKey, setIngestKey] = useState<string | null>(() => getStoredIngestKey());
   const [nativeGranted, setNativeGranted] = useState(false);
   const isAndroidApp = isAndroidNativeApp();
+  const isAndroidBrowser = isAndroidWebBrowser();
+  const companionEnabled = getAndroidCompanionPref() === 'enabled' && Boolean(ingestKey);
 
   useEffect(() => {
     if (open && isAndroidApp) {
@@ -145,6 +153,49 @@ export function PendingTransactionsModal({
               onClick={() => openNotificationAccessSettings()}
             >
               {nativeGranted ? 'Settings' : 'Enable'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isAndroidApp && onOpenAndroidSetup && (
+        <div
+          className="card"
+          style={{
+            marginBottom: '0.9rem',
+            background: companionEnabled ? 'var(--primary-soft)' : 'var(--surface-muted)',
+            borderColor: companionEnabled ? '#a7f3d0' : 'var(--border)',
+            padding: '0.75rem 0.9rem',
+          }}
+        >
+          <div className="row-between" style={{ gap: '0.6rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.84rem' }}>
+              <Smartphone size={16} />
+              <div>
+                <strong>
+                  {companionEnabled
+                    ? 'Android Transaction Microservice Paired'
+                    : isAndroidBrowser
+                      ? 'Enable Android Auto-Detect Microservice'
+                      : 'Android Companion Microservice'}
+                </strong>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                  {companionEnabled
+                    ? 'Manage APK install, pairing key, or revoke access.'
+                    : 'Install the lightweight Android listener APK to queue debits automatically.'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className={companionEnabled ? 'btn btn-secondary' : 'btn btn-primary'}
+              style={{ minHeight: 32, padding: '0.25rem 0.65rem', fontSize: '0.76rem', flexShrink: 0 }}
+              onClick={() => {
+                onClose();
+                onOpenAndroidSetup();
+              }}
+            >
+              {companionEnabled ? 'Manage' : 'Enable Now'}
             </button>
           </div>
         </div>

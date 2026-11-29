@@ -28,6 +28,7 @@ public class TransactionListenerPlugin extends Plugin {
         prefs.edit()
                 .putString(DivideNotificationListener.KEY_API_URL, apiUrl)
                 .putString(DivideNotificationListener.KEY_AUTH_TOKEN, authToken)
+                .putBoolean(DivideNotificationListener.KEY_ENABLED, !apiUrl.isEmpty() && !authToken.isEmpty())
                 .apply();
 
         call.resolve();

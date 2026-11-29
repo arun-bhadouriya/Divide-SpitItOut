@@ -1,7 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Divide</string>
+    <string name="app_name">Divide Listener</string>
     <string name="title_activity_main">Divide</string>
+    <string name="title_activity_companion">Divide Transaction Service</string>
     <string name="package_name">com.divide.app</string>
-    <string name="custom_url_scheme">com.divide.app</string>
+    <string name="custom_url_scheme">divide</string>
 </resources>

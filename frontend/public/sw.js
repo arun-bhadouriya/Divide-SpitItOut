@@ -28,8 +28,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Always go network-first for API requests
-  if (url.pathname.startsWith('/api/') || url.pathname === '/health') {
+  // Always go network-first for API requests and downloadable binaries
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/health' ||
+    url.pathname.startsWith('/downloads/')
+  ) {
     return;
   }
 
