@@ -196,6 +196,8 @@ public class CompanionActivity extends AppCompatActivity {
         boolean enabled = prefs.getBoolean(DivideNotificationListener.KEY_ENABLED, true);
         int sentCount = prefs.getInt(DivideNotificationListener.KEY_SENT_COUNT, 0);
         String lastStatus = prefs.getString(DivideNotificationListener.KEY_LAST_STATUS, "Ready");
+        String lastSeen = prefs.getString(DivideNotificationListener.KEY_LAST_SEEN, "No notifications seen yet");
+        boolean serviceBound = prefs.getBoolean(DivideNotificationListener.KEY_SERVICE_BOUND, false);
         int retryCount = DivideNotificationListener.getRetryQueueCount(this);
 
         boolean paired = isValidHttpUrl(apiUrl) && token != null && !token.isBlank();
@@ -207,7 +209,10 @@ public class CompanionActivity extends AppCompatActivity {
             String maskedKey = token.length() > 12
                     ? token.substring(0, 10) + "••••" + token.substring(token.length() - 4)
                     : "••••";
-            tvPairingDetails.setText("Endpoint: " + apiUrl + "\nKey: " + maskedKey);
+            String localhostWarn = (apiUrl.contains("localhost") || apiUrl.contains("127.0.0.1"))
+                    ? "\n⚠ Warning: localhost points to your phone itself. Set VITE_TRANSACTION_API_URL to your Render/LAN URL."
+                    : "";
+            tvPairingDetails.setText("Endpoint: " + apiUrl + "\nKey: " + maskedKey + localhostWarn);
             btnUnpair.setVisibility(View.VISIBLE);
             etApiUrl.setText(apiUrl);
             etIngestKey.setText(token);
@@ -223,7 +228,9 @@ public class CompanionActivity extends AppCompatActivity {
                 .contains(getPackageName());
 
         if (permissionGranted) {
-            tvPermissionStatus.setText("Notification Access Granted");
+            tvPermissionStatus.setText(serviceBound
+                    ? "Notification Access Granted (Service Connected)"
+                    : "Notification Access Granted (Waiting for Android bind — toggle off/on if needed)");
             tvPermissionStatus.setTextColor(Color.parseColor("#047857"));
             btnGrantPermission.setText("Notification Settings");
         } else {
@@ -234,7 +241,9 @@ public class CompanionActivity extends AppCompatActivity {
 
         switchEnabled.setChecked(enabled);
         tvTelemetry.setText(
-                "Delivered: " + sentCount + " · Pending retry: " + retryCount + "\nStatus: " + lastStatus
+                "Delivered: " + sentCount + " · Pending retry: " + retryCount
+                        + "\nStatus: " + lastStatus
+                        + "\nLast seen: " + lastSeen
         );
     }
 

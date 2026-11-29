@@ -1,8 +1,10 @@
 package com.divide.app;
 
 import android.app.Notification;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -10,6 +12,9 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -33,6 +38,8 @@ public class DivideNotificationListener extends NotificationListenerService {
     public static final String KEY_SENT_COUNT = "sent_count";
     public static final String KEY_LAST_STATUS = "last_status";
     public static final String KEY_LAST_EVENT_AT = "last_event_at";
+    public static final String KEY_SERVICE_BOUND = "service_bound";
+    public static final String KEY_LAST_SEEN = "last_seen_info";
     private static final String KEY_RETRY_QUEUE = "retry_queue_json";
     private static final int MAX_RECENT_DEDUP = 20;
     private static final long DEDUP_WINDOW_MS = 30_000L;
@@ -62,6 +69,26 @@ public class DivideNotificationListener extends NotificationListenerService {
     };
 
     @Override
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_BOUND, true)
+                .apply();
+        Log.d(TAG, "NotificationListenerService connected");
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_BOUND, false)
+                .apply();
+        Log.d(TAG, "NotificationListenerService disconnected");
+        super.onListenerDisconnected();
+    }
+
+    @Override
     public void onDestroy() {
         executor.shutdownNow();
         super.onDestroy();
@@ -79,21 +106,25 @@ public class DivideNotificationListener extends NotificationListenerService {
         Bundle extras = notification.extras;
         if (extras == null) return;
 
-        CharSequence titleSeq = extras.getCharSequence(Notification.EXTRA_TITLE);
-        CharSequence textSeq = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-        if (textSeq == null || textSeq.length() == 0) {
-            textSeq = extras.getCharSequence(Notification.EXTRA_TEXT);
-        }
-
-        String title = titleSeq != null ? titleSeq.toString().trim() : "";
-        String body = textSeq != null ? textSeq.toString().trim() : "";
-        String combined = (title.isEmpty() ? body : (title + " - " + body)).trim();
+        String combined = extractNotificationText(extras);
         if (combined.isEmpty()) return;
 
+        String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : "unknown";
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+
         // Pre-filter locally: only debit-like alerts with an amount, never OTPs or credits
-        if (OTP_OR_IGNORED_PATTERN.matcher(combined).find()) return;
-        if (!DEBIT_PATTERN.matcher(combined).find()) return;
-        if (!AMOUNT_PATTERN.matcher(combined).find()) return;
+        if (OTP_OR_IGNORED_PATTERN.matcher(combined).find()) {
+            prefs.edit().putString(KEY_LAST_SEEN, pkg + ": ignored (OTP/credit keyword)").apply();
+            return;
+        }
+        if (!DEBIT_PATTERN.matcher(combined).find()) {
+            prefs.edit().putString(KEY_LAST_SEEN, pkg + ": ignored (no debit keyword)").apply();
+            return;
+        }
+        if (!AMOUNT_PATTERN.matcher(combined).find()) {
+            prefs.edit().putString(KEY_LAST_SEEN, pkg + ": ignored (no amount)").apply();
+            return;
+        }
 
         long now = System.currentTimeMillis();
         synchronized (recentNotifications) {
@@ -104,25 +135,71 @@ public class DivideNotificationListener extends NotificationListenerService {
             recentNotifications.put(combined, now);
         }
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (!prefs.getBoolean(KEY_ENABLED, true)) {
+            prefs.edit().putString(KEY_LAST_SEEN, pkg + ": matched debit (listener paused)").apply();
             return;
         }
         String apiBase = prefs.getString(KEY_API_URL, "");
         String token = prefs.getString(KEY_AUTH_TOKEN, "");
         if (apiBase == null || apiBase.isBlank() || token == null || token.isBlank()) {
+            prefs.edit()
+                    .putString(KEY_LAST_SEEN, pkg + ": matched debit")
+                    .putString(KEY_LAST_STATUS, "Matched debit alert, but app is not paired yet")
+                    .putLong(KEY_LAST_EVENT_AT, now)
+                    .apply();
             return;
         }
 
+        prefs.edit().putString(KEY_LAST_SEEN, pkg + ": matched debit -> sending").apply();
+
         final String endpoint = apiBase.replaceAll("/+$", "") + "/api/transactions/ingest";
-        final String pkgSource = sbn.getPackageName() != null
-                ? "ANDROID:" + sbn.getPackageName().toUpperCase(Locale.ROOT)
-                : "ANDROID_NOTIFICATION";
+        final String pkgSource = "ANDROID:" + pkg.toUpperCase(Locale.ROOT);
 
         executor.execute(() -> processWithRetryQueue(this, endpoint, token, combined, pkgSource));
     }
 
-    public static int getRetryQueueCount(android.content.Context context) {
+    private static String extractNotificationText(Bundle extras) {
+        CharSequence titleSeq = extras.getCharSequence(Notification.EXTRA_TITLE);
+        String title = titleSeq != null ? titleSeq.toString().trim() : "";
+
+        StringBuilder bodyBuilder = new StringBuilder();
+        CharSequence bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        CharSequence text = extras.getCharSequence(Notification.EXTRA_TEXT);
+        if (bigText != null && bigText.length() > 0) {
+            bodyBuilder.append(bigText.toString().trim());
+        } else if (text != null && text.length() > 0) {
+            bodyBuilder.append(text.toString().trim());
+        }
+
+        // MessagingStyle notifications (Google Messages, WhatsApp, RCS) store the latest message here
+        Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
+        if (messages != null && messages.length > 0) {
+            Parcelable last = messages[messages.length - 1];
+            if (last instanceof Bundle msgBundle) {
+                CharSequence msgText = msgBundle.getCharSequence("text");
+                if (msgText != null && msgText.length() > 0) {
+                    String msgStr = msgText.toString().trim();
+                    if (!msgStr.isEmpty() && !bodyBuilder.toString().contains(msgStr)) {
+                        if (bodyBuilder.length() > 0) bodyBuilder.append(' ');
+                        bodyBuilder.append(msgStr);
+                    }
+                }
+            }
+        }
+
+        CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+        if (lines != null && lines.length > 0 && bodyBuilder.length() == 0) {
+            CharSequence lastLine = lines[lines.length - 1];
+            if (lastLine != null) {
+                bodyBuilder.append(lastLine.toString().trim());
+            }
+        }
+
+        String body = bodyBuilder.toString().trim();
+        return (title.isEmpty() ? body : (title + " - " + body)).trim();
+    }
+
+    public static int getRetryQueueCount(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         try {
             return new JSONArray(prefs.getString(KEY_RETRY_QUEUE, "[]")).length();
@@ -131,7 +208,7 @@ public class DivideNotificationListener extends NotificationListenerService {
         }
     }
 
-    public static int flushQueue(android.content.Context context, String apiBase, String token) {
+    public static int flushQueue(Context context, String apiBase, String token) {
         if (apiBase == null || apiBase.isBlank() || token == null || token.isBlank()) {
             return -1;
         }
@@ -140,7 +217,7 @@ public class DivideNotificationListener extends NotificationListenerService {
     }
 
     private static synchronized int processWithRetryQueue(
-            android.content.Context context,
+            Context context,
             String endpoint,
             String token,
             String rawText,
@@ -168,6 +245,8 @@ public class DivideNotificationListener extends NotificationListenerService {
         boolean authRejected = false;
         int sentNow = 0;
         int lastCode = 200;
+        String serverIgnoredReason = null;
+
         for (int i = 0; i < queue.length(); i++) {
             JSONObject item = queue.optJSONObject(i);
             if (item == null) continue;
@@ -175,15 +254,19 @@ public class DivideNotificationListener extends NotificationListenerService {
                 if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
                 continue;
             }
-            int code = postPayload(endpoint, token, item);
-            lastCode = code;
-            if (code == 401 || code == 403) {
+            PostResult result = postPayload(endpoint, token, item);
+            lastCode = result.statusCode;
+            if (lastCode == 401 || lastCode == 403) {
                 authRejected = true;
                 if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
-            } else if (code < 200 || code >= 300) {
+            } else if (lastCode < 200 || lastCode >= 300) {
                 if (remaining.length() < MAX_RETRY_QUEUE) remaining.put(item);
             } else {
-                sentNow++;
+                if (result.ignored) {
+                    serverIgnoredReason = result.reason;
+                } else {
+                    sentNow++;
+                }
             }
         }
 
@@ -195,6 +278,8 @@ public class DivideNotificationListener extends NotificationListenerService {
             statusMsg = "Queued " + remaining.length() + " item(s) for retry (HTTP " + lastCode + ")";
         } else if (sentNow > 0) {
             statusMsg = "Delivered " + sentNow + " debit alert(s) (HTTP " + lastCode + ")";
+        } else if (serverIgnoredReason != null) {
+            statusMsg = "Server ignored: " + serverIgnoredReason;
         } else {
             statusMsg = prefs.getString(KEY_LAST_STATUS, "Ready");
         }
@@ -208,7 +293,9 @@ public class DivideNotificationListener extends NotificationListenerService {
         return lastCode;
     }
 
-    public static int postPayload(String endpoint, String token, JSONObject payload) {
+    private record PostResult(int statusCode, boolean ignored, String reason) {}
+
+    private static PostResult postPayload(String endpoint, String token, JSONObject payload) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(endpoint);
@@ -231,15 +318,42 @@ public class DivideNotificationListener extends NotificationListenerService {
             }
 
             int code = conn.getResponseCode();
-            Log.d(TAG, "Ingested debit notification -> HTTP " + code);
-            return code;
+            String body = readStream(code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream());
+            boolean ignored = false;
+            String reason = null;
+            if (body != null && !body.isBlank()) {
+                try {
+                    JSONObject json = new JSONObject(body);
+                    ignored = json.optBoolean("ignored", false);
+                    if (ignored) {
+                        reason = json.optString("reason", "Not recognized as debit");
+                    }
+                } catch (Exception ignoredEx) {
+                }
+            }
+            Log.d(TAG, "Ingested debit notification -> HTTP " + code + (ignored ? " (ignored: " + reason + ")" : ""));
+            return new PostResult(code, ignored, reason);
         } catch (Exception ex) {
             Log.w(TAG, "Failed to post detected notification: " + ex.getMessage());
-            return -1;
+            return new PostResult(-1, false, ex.getMessage());
         } finally {
             if (conn != null) {
                 conn.disconnect();
             }
+        }
+    }
+
+    private static String readStream(InputStream is) {
+        if (is == null) return "";
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            return sb.toString();
+        } catch (Exception ex) {
+            return "";
         }
     }
 }

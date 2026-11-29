@@ -229,6 +229,23 @@ export function App() {
   }, [loadGroups, loadPendingTransactions]);
 
   useEffect(() => {
+    if (!user) return;
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadPendingTransactions();
+      }
+    };
+    const intervalId = window.setInterval(refreshIfVisible, 15_000);
+    window.addEventListener('focus', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
+  }, [user, loadPendingTransactions]);
+
+  useEffect(() => {
     if (user && sharedSmsText && groups.length > 0) {
       setShowSmsModal(true);
     }

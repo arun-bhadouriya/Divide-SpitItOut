@@ -54,8 +54,9 @@ export function PendingTransactionsModal({
     }
     if (open) {
       setIngestKey(getStoredIngestKey());
+      onRefresh();
     }
-  }, [open, isAndroidApp]);
+  }, [open, isAndroidApp, onRefresh]);
 
   const ingestUrl = `${getTransactionApiBase()}/api/transactions/ingest`;
 
