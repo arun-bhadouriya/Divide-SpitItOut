@@ -1,4 +1,4 @@
-package com.divide.api.model;
+package com.divide.transactions.model;
 
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
@@ -24,7 +24,7 @@ public class DetectedTransaction {
     private String currency = "INR";
     private String merchant;
     private String category = "general";
-    private String source = "SMS";
+    private String source = "ANDROID_NOTIFICATION";
     private Status status = Status.PENDING;
     private String addedGroupId;
 

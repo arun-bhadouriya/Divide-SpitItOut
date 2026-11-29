@@ -15,6 +15,13 @@ import type {
 
 const TOKEN_KEY = 'divide_jwt_token';
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
+const TRANSACTION_API_BASE = (
+  import.meta.env.VITE_TRANSACTION_API_URL || API_BASE
+).replace(/\/+$/, '');
+
+export function getTransactionApiBase(): string {
+  return TRANSACTION_API_BASE || window.location.origin;
+}
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -39,7 +46,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  baseOverride?: string
+): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
@@ -49,7 +60,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
+  const base = baseOverride ?? API_BASE;
+  const url = path.startsWith('http') ? path : `${base}${path}`;
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({}));
 
@@ -86,7 +98,12 @@ export const api = {
   },
 
   // Users
-  updateProfile(payload: { name?: string; avatarUrl?: string; defaultCurrency?: string }) {
+  updateProfile(payload: {
+    name?: string;
+    avatarUrl?: string;
+    defaultCurrency?: string;
+    monthlyBudget?: number;
+  }) {
     return request<{ user: User }>('/api/users/me', {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -170,11 +187,24 @@ export const api = {
   },
 
   // Expenses
-  getExpenses(groupId: string, includeSubgroups = false) {
+  getExpenses(
+    groupId: string,
+    options: { includeSubgroups?: boolean; category?: string; months?: string[] } = {}
+  ) {
+    const qs = new URLSearchParams();
+    qs.set('includeSubgroups', String(options.includeSubgroups ?? false));
+    if (options.category && options.category !== 'all') {
+      qs.set('category', options.category);
+    }
+    if (options.months && options.months.length > 0) {
+      qs.set('months', options.months.join(','));
+    }
     return request<{
       expenses: Expense[];
+      totalSpendCents: number;
+      totalSpend: number;
       pagination: { page: number; limit: number; total: number; totalPages: number };
-    }>(`/api/groups/${groupId}/expenses?includeSubgroups=${includeSubgroups}`);
+    }>(`/api/groups/${groupId}/expenses?${qs.toString()}`);
   },
 
   addExpense(
@@ -249,19 +279,24 @@ export const api = {
     );
   },
 
-  // Detected Debit Transactions Inbox
+  // Detected Debit Transactions Inbox (Transaction Microservice)
   ingestSmsTransaction(rawText: string, source = 'SMS') {
     return request<{ ignored: boolean; reason?: string; transaction?: DetectedTransaction }>(
       '/api/transactions/ingest',
       {
         method: 'POST',
         body: JSON.stringify({ rawText, source }),
-      }
+      },
+      TRANSACTION_API_BASE
     );
   },
 
   getPendingTransactions() {
-    return request<{ transactions: DetectedTransaction[] }>('/api/transactions/pending');
+    return request<{ transactions: DetectedTransaction[] }>(
+      '/api/transactions/pending',
+      {},
+      TRANSACTION_API_BASE
+    );
   },
 
   markTransactionAdded(transactionId: string, groupId: string) {
@@ -270,14 +305,27 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ groupId }),
-      }
+      },
+      TRANSACTION_API_BASE
     );
   },
 
   dismissTransaction(transactionId: string) {
     return request<{ transaction: DetectedTransaction }>(
       `/api/transactions/${transactionId}/dismiss`,
-      { method: 'POST' }
+      { method: 'POST' },
+      TRANSACTION_API_BASE
     );
+  },
+
+  // AI Natural-Language Expense Parsing
+  parseExpensesWithAi(text: string) {
+    return request<{
+      usedAi: boolean;
+      expenses: Array<{ description: string; amount: number | null; category: string }>;
+    }>('/api/ai/parse-expenses', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   },
 };

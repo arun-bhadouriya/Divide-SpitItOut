@@ -25,6 +25,7 @@ public class User {
     private String avatarUrl;
 
     private String defaultCurrency = "USD";
+    private Long monthlyBudgetCents;
 
     @CreatedDate
     private Instant createdAt;
@@ -49,6 +50,9 @@ public class User {
 
     public String getDefaultCurrency() { return defaultCurrency; }
     public void setDefaultCurrency(String defaultCurrency) { this.defaultCurrency = defaultCurrency; }
+
+    public Long getMonthlyBudgetCents() { return monthlyBudgetCents; }
+    public void setMonthlyBudgetCents(Long monthlyBudgetCents) { this.monthlyBudgetCents = monthlyBudgetCents; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

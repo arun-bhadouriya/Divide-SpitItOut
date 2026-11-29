@@ -4,6 +4,7 @@ export interface User {
   email: string;
   avatarUrl?: string;
   defaultCurrency: string;
+  monthlyBudgetCents?: number;
   createdAt?: string;
 }
 

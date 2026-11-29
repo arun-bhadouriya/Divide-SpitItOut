@@ -1,24 +1,23 @@
-package com.divide.api.controller;
+package com.divide.transactions.controller;
 
-import com.divide.api.exception.ApiException;
-import com.divide.api.model.DetectedTransaction;
-import com.divide.api.repository.DetectedTransactionRepository;
-import com.divide.api.service.SplitService;
-import com.divide.api.service.TransactionParserService;
+import com.divide.transactions.model.DetectedTransaction;
+import com.divide.transactions.repository.DetectedTransactionRepository;
+import com.divide.transactions.service.TransactionParserService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 @RestController
-@RequestMapping("/api/transactions")
 public class TransactionController {
 
     public record IngestRequest(@NotBlank String rawText, String source) {}
@@ -26,16 +25,18 @@ public class TransactionController {
 
     private final DetectedTransactionRepository repository;
     private final TransactionParserService parserService;
-    private final SplitService splitService;
 
     public TransactionController(
             DetectedTransactionRepository repository,
-            TransactionParserService parserService,
-            SplitService splitService
+            TransactionParserService parserService
     ) {
         this.repository = repository;
         this.parserService = parserService;
-        this.splitService = splitService;
+    }
+
+    @GetMapping("/health")
+    public Map<String, String> health() {
+        return Map.of("status", "ok", "service", "divide-transaction-service");
     }
 
     private Map<String, Object> format(DetectedTransaction tx) {
@@ -43,7 +44,7 @@ public class TransactionController {
         out.put("id", tx.getId());
         out.put("rawText", tx.getRawText());
         out.put("amountCents", tx.getAmountCents());
-        out.put("amount", splitService.fromCents(tx.getAmountCents()));
+        out.put("amount", BigDecimal.valueOf(tx.getAmountCents(), 2));
         out.put("currency", tx.getCurrency());
         out.put("merchant", tx.getMerchant());
         out.put("category", tx.getCategory());
@@ -54,7 +55,7 @@ public class TransactionController {
         return out;
     }
 
-    @PostMapping("/ingest")
+    @PostMapping("/api/transactions/ingest")
     public ResponseEntity<Map<String, Object>> ingestSms(
             @Valid @RequestBody IngestRequest req,
             Authentication auth
@@ -87,7 +88,7 @@ public class TransactionController {
         ));
     }
 
-    @GetMapping("/pending")
+    @GetMapping("/api/transactions/pending")
     public Map<String, Object> listPending(Authentication auth) {
         String userId = (String) auth.getPrincipal();
         List<Map<String, Object>> items = repository
@@ -98,7 +99,7 @@ public class TransactionController {
         return Map.of("transactions", items);
     }
 
-    @PostMapping("/{transactionId}/mark-added")
+    @PostMapping("/api/transactions/{transactionId}/mark-added")
     public Map<String, Object> markAdded(
             @PathVariable String transactionId,
             @RequestBody(required = false) MarkAddedRequest req,
@@ -106,7 +107,7 @@ public class TransactionController {
     ) {
         String userId = (String) auth.getPrincipal();
         DetectedTransaction tx = repository.findByIdAndUserId(transactionId, userId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "TRANSACTION_NOT_FOUND", "Transaction not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found"));
 
         tx.setStatus(DetectedTransaction.Status.ADDED);
         if (req != null && req.groupId() != null) {
@@ -116,11 +117,11 @@ public class TransactionController {
         return Map.of("transaction", format(tx));
     }
 
-    @PostMapping("/{transactionId}/dismiss")
+    @PostMapping("/api/transactions/{transactionId}/dismiss")
     public Map<String, Object> dismiss(@PathVariable String transactionId, Authentication auth) {
         String userId = (String) auth.getPrincipal();
         DetectedTransaction tx = repository.findByIdAndUserId(transactionId, userId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "TRANSACTION_NOT_FOUND", "Transaction not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found"));
 
         tx.setStatus(DetectedTransaction.Status.DISMISSED);
         tx = repository.save(tx);

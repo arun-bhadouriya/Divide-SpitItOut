@@ -22,6 +22,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.*;
 
 @RestController
@@ -159,13 +161,14 @@ public class ExpenseController {
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("expense", formatExpense(expense)));
     }
 
-    // 6. Fetch all expenses for a group
+    // 6. Fetch all expenses for a group (with optional category & multi-month YYYY-MM filters)
     @GetMapping
     public Map<String, Object> listExpenses(
             @PathVariable String groupId,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "50") int limit,
             @RequestParam(required = false) String category,
+            @RequestParam(required = false) String months,
             @RequestParam(defaultValue = "false") boolean includeSubgroups,
             Authentication auth
     ) {
@@ -180,18 +183,50 @@ public class ExpenseController {
                     .forEach(sg -> groupIds.add(sg.getId()));
         }
 
-        PageRequest pageable = PageRequest.of(safePage - 1, safeLimit);
-        Page<Expense> result = (category != null && !category.isBlank())
-                ? expenseRepository.findByGroupIdInAndCategoryAndDeletedFalseOrderByDateDescCreatedAtDesc(groupIds, category.trim(), pageable)
-                : expenseRepository.findByGroupIdInAndDeletedFalseOrderByDateDescCreatedAtDesc(groupIds, pageable);
+        Set<YearMonth> selectedMonths = new HashSet<>();
+        if (months != null && !months.isBlank()) {
+            for (String m : months.split(",")) {
+                String trimmed = m.trim();
+                if (!trimmed.isEmpty()) {
+                    try {
+                        selectedMonths.add(YearMonth.parse(trimmed));
+                    } catch (Exception ignored) {
+                        throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MONTH", "Month must be in YYYY-MM format");
+                    }
+                }
+            }
+        }
+
+        String catFilter = (category != null && !category.isBlank()) ? category.trim().toLowerCase(Locale.ROOT) : null;
+
+        List<Expense> filtered = expenseRepository.findByGroupIdInAndDeletedFalse(groupIds).stream()
+                .filter(e -> catFilter == null || (e.getCategory() != null && e.getCategory().toLowerCase(Locale.ROOT).equals(catFilter)))
+                .filter(e -> {
+                    if (selectedMonths.isEmpty()) return true;
+                    Instant d = e.getDate() != null ? e.getDate() : e.getCreatedAt();
+                    if (d == null) return false;
+                    YearMonth ym = YearMonth.from(d.atZone(ZoneOffset.UTC));
+                    return selectedMonths.contains(ym);
+                })
+                .sorted(Comparator.comparing(Expense::getDate, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(Expense::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+
+        long totalSpendCents = filtered.stream().mapToLong(Expense::getAmountCents).sum();
+        int total = filtered.size();
+        int fromIdx = Math.min((safePage - 1) * safeLimit, total);
+        int toIdx = Math.min(fromIdx + safeLimit, total);
+        List<Expense> pageItems = filtered.subList(fromIdx, toIdx);
 
         return Map.of(
-                "expenses", result.getContent().stream().map(this::formatExpense).toList(),
+                "expenses", pageItems.stream().map(this::formatExpense).toList(),
+                "totalSpendCents", totalSpendCents,
+                "totalSpend", splitService.fromCents(totalSpendCents),
                 "pagination", Map.of(
                         "page", safePage,
                         "limit", safeLimit,
-                        "total", result.getTotalElements(),
-                        "totalPages", result.getTotalPages()
+                        "total", total,
+                        "totalPages", (int) Math.ceil((double) total / safeLimit)
                 )
         );
     }

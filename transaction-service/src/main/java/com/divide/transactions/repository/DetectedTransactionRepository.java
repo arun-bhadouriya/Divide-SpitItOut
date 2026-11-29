@@ -1,6 +1,6 @@
-package com.divide.api.repository;
+package com.divide.transactions.repository;
 
-import com.divide.api.model.DetectedTransaction;
+import com.divide.transactions.model.DetectedTransaction;
 import org.springframework.data.mongodb.repository.MongoRepository;
 
 import java.util.List;

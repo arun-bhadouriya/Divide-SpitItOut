@@ -1,4 +1,4 @@
-package com.divide.api.service;
+package com.divide.transactions.service;
 
 import org.springframework.stereotype.Service;
 
@@ -25,11 +25,6 @@ public class TransactionParserService {
             Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern CREDIT_ONLY = Pattern.compile(
-            "\\b(credited|received|refund|cashback|deposited)\\b",
-            Pattern.CASE_INSENSITIVE
-    );
-
     private record CurrencyPattern(Pattern pattern, String code) {}
 
     private static final List<CurrencyPattern> CURRENCY_PATTERNS = List.of(
@@ -47,8 +42,7 @@ public class TransactionParserService {
     public boolean isDebitTransaction(String text) {
         if (text == null || text.isBlank()) return false;
         if (OTP_OR_IGNORED.matcher(text).find()) return false;
-        if (DEBIT_KEYWORDS.matcher(text).find()) return true;
-        return !CREDIT_ONLY.matcher(text).find() && false;
+        return DEBIT_KEYWORDS.matcher(text).find();
     }
 
     public Optional<ParsedTransaction> parseDebitSms(String rawText) {
@@ -96,10 +90,10 @@ public class TransactionParserService {
     }
 
     private String detectCategory(String lower) {
-        if (lower.matches(".*\\b(swiggy|zomato|doordash|starbucks|cafe|coffee|restaurant|pizza|burger|food)\\b.*")) {
+        if (lower.matches(".*\\b(swiggy|zomato|doordash|starbucks|cafe|coffee|restaurant|dining|dinner|lunch|food)\\b.*")) {
             return "food";
         }
-        if (lower.matches(".*\\b(uber|ola|lyft|rapido|flight|indigo|train|irctc|metro|hotel|airbnb|fuel|petrol|cab)\\b.*")) {
+        if (lower.matches(".*\\b(uber|ola|lyft|rapido|flight|indigo|train|irctc|metro|hotel|airbnb|fuel|petrol|cab|ticket)\\b.*")) {
             return "travel";
         }
         if (lower.matches(".*\\b(electricity|water|gas|wifi|broadband|airtel|jio|bill|recharge|rent)\\b.*")) {

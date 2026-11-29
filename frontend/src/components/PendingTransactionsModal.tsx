@@ -1,6 +1,11 @@
-import { FormEvent, useState } from 'react';
-import { BellRing, CheckCircle2, Smartphone, XCircle } from 'lucide-react';
-import { api, ApiError, getStoredToken } from '../api/client';
+import { FormEvent, useEffect, useState } from 'react';
+import { BellRing, CheckCircle2, ShieldCheck, Smartphone, XCircle } from 'lucide-react';
+import { api, ApiError, getStoredToken, getTransactionApiBase } from '../api/client';
+import {
+  isAndroidNativeApp,
+  isNotificationAccessGranted,
+  openNotificationAccessSettings,
+} from '../native/transactionListener';
 import type { DetectedTransaction } from '../types';
 import { Modal } from './Modal';
 
@@ -24,9 +29,17 @@ export function PendingTransactionsModal({
   const [loading, setLoading] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [nativeGranted, setNativeGranted] = useState(false);
+  const isAndroidApp = isAndroidNativeApp();
+
+  useEffect(() => {
+    if (open && isAndroidApp) {
+      isNotificationAccessGranted().then(setNativeGranted);
+    }
+  }, [open, isAndroidApp]);
 
   const token = getStoredToken() ?? '';
-  const ingestUrl = `${window.location.origin}/api/transactions/ingest`;
+  const ingestUrl = `${getTransactionApiBase()}/api/transactions/ingest`;
 
   async function handleIngestTest(e: FormEvent) {
     e.preventDefault();
@@ -60,6 +73,37 @@ export function PendingTransactionsModal({
         Only debit/spend alerts (not OTPs or credits) are queued here so you can review and add
         them to any group when you open Divide.
       </p>
+
+      {isAndroidApp && (
+        <div
+          className="card"
+          style={{
+            marginBottom: '0.9rem',
+            background: nativeGranted ? 'var(--primary-soft)' : '#fef3c7',
+            borderColor: nativeGranted ? '#a7f3d0' : '#fcd34d',
+            padding: '0.75rem 0.9rem',
+          }}
+        >
+          <div className="row-between">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}>
+              <ShieldCheck size={16} />
+              <strong>
+                {nativeGranted
+                  ? 'Android Auto-Detection Active'
+                  : 'Enable Notification Access for Auto-Detect'}
+              </strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ minHeight: 32, padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+              onClick={() => openNotificationAccessSettings()}
+            >
+              {nativeGranted ? 'Settings' : 'Enable'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {transactions.length === 0 ? (
         <div className="card empty-state" style={{ padding: '1.5rem 1rem', marginBottom: '1rem' }}>

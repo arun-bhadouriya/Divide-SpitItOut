@@ -12,13 +12,14 @@ import {
   Receipt,
   Scale,
   Search,
+  SlidersHorizontal,
   Split,
   Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { api, getStoredToken, setStoredToken } from './api/client';
+import { api, getStoredToken, getTransactionApiBase, setStoredToken } from './api/client';
 import { AuthPage } from './components/AuthPage';
 import { AddExpenseModal, SettleUpModal } from './components/ExpenseModals';
 import {
@@ -31,6 +32,7 @@ import { InstallPwaBanner } from './components/InstallPwaBanner';
 import { PendingTransactionsModal } from './components/PendingTransactionsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { SmsImportModal } from './components/SmsImportModal';
+import { syncNativeTransactionListener } from './native/transactionListener';
 import type {
   ActivityLog,
   DetectedTransaction,
@@ -45,6 +47,27 @@ import type {
 } from './types';
 
 type Tab = 'expenses' | 'balances' | 'members' | 'subgroups' | 'activity';
+
+const EXPENSE_CATEGORIES = [
+  { id: 'all', label: 'All' },
+  { id: 'general', label: 'General' },
+  { id: 'food', label: 'Food' },
+  { id: 'travel', label: 'Travel' },
+  { id: 'utilities', label: 'Utilities' },
+  { id: 'entertainment', label: 'Entertainment' },
+] as const;
+
+function getRecentMonths(count = 6): Array<{ value: string; label: string }> {
+  const result: Array<{ value: string; label: string }> = [];
+  const now = new Date();
+  for (let i = 0; i < count; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+    result.push({ value, label });
+  }
+  return result;
+}
 
 const PENDING_SMS_KEY = 'divide_pending_shared_sms';
 
@@ -102,6 +125,13 @@ export function App() {
   const [activities, setActivities] = useState<ActivityLog[]>([]);
 
   const [includeSubgroups, setIncludeSubgroups] = useState(false);
+  const recentMonths = useMemo(() => getRecentMonths(6), []);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [getRecentMonths(1)[0].value]);
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [totalSpend, setTotalSpend] = useState<number>(0);
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetInput, setBudgetInput] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('expenses');
 
   // Modals
@@ -122,7 +152,10 @@ export function App() {
     }
     api
       .me()
-      .then((res) => setUser(res.user))
+      .then((res) => {
+        setUser(res.user);
+        syncNativeTransactionListener(getTransactionApiBase(), token);
+      })
       .catch(() => setStoredToken(null))
       .finally(() => setBootstrapping(false));
   }, []);
@@ -193,7 +226,11 @@ export function App() {
       await Promise.all([
         api.getGroup(selectedGroupId),
         api.getMembers(selectedGroupId),
-        api.getExpenses(selectedGroupId, includeSubgroups),
+        api.getExpenses(selectedGroupId, {
+          includeSubgroups,
+          category: selectedCategory,
+          months: selectedMonths,
+        }),
         api.getBalances(selectedGroupId, includeSubgroups),
         api.getSettlements(selectedGroupId),
         api.getActivity(selectedGroupId),
@@ -203,10 +240,11 @@ export function App() {
     setSubgroups(groupRes.subgroups);
     setMembers(membersRes.members);
     setExpenses(expensesRes.expenses);
+    setTotalSpend(expensesRes.totalSpend ?? 0);
     setBalanceReport(balancesRes);
     setSettlements(settlementsRes.settlements);
     setActivities(activityRes.activities);
-  }, [selectedGroupId, user, includeSubgroups]);
+  }, [selectedGroupId, user, includeSubgroups, selectedCategory, selectedMonths]);
 
   useEffect(() => {
     loadGroupDetails();
@@ -246,6 +284,7 @@ export function App() {
 
   function handleLogout() {
     setStoredToken(null);
+    syncNativeTransactionListener('', '');
     setUser(null);
     setGroups([]);
     setSelectedGroupId(null);
@@ -286,7 +325,15 @@ export function App() {
             join automatically!
           </div>
         )}
-        <AuthPage onAuthenticated={(u) => setUser(u)} />
+        <AuthPage
+          onAuthenticated={(u) => {
+            setUser(u);
+            const tok = getStoredToken();
+            if (tok) {
+              syncNativeTransactionListener(getTransactionApiBase(), tok);
+            }
+          }}
+        />
       </div>
     );
   }
@@ -713,6 +760,184 @@ export function App() {
 
               {activeTab === 'expenses' && (
                 <div className="stack">
+                  <div className="card" style={{ padding: '0.95rem 1.15rem' }}>
+                    <div className="row-between" style={{ flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                      <div>
+                        <div className="muted" style={{ fontSize: '0.78rem' }}>
+                          {selectedMonths.length === 0
+                            ? 'All-Time Group Spend'
+                            : `Spend (${selectedMonths.length} ${selectedMonths.length === 1 ? 'month' : 'months'})`}
+                        </div>
+                        <strong style={{ fontSize: '1.2rem' }}>
+                          {totalSpend} {activeGroup.currency}
+                        </strong>
+                      </div>
+
+                      <div style={{ textAlign: 'right' }}>
+                        {editingBudget ? (
+                          <form
+                            style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const val = Number(budgetInput);
+                              if (Number.isFinite(val) && val >= 0) {
+                                const res = await api.updateProfile({ monthlyBudget: val });
+                                setUser(res.user);
+                              }
+                              setEditingBudget(false);
+                            }}
+                          >
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={budgetInput}
+                              onChange={(e) => setBudgetInput(e.target.value)}
+                              style={{ width: 110, padding: '0.35rem 0.5rem' }}
+                              placeholder="Budget"
+                            />
+                            <button type="submit" className="btn btn-primary" style={{ minHeight: 32, padding: '0.25rem 0.6rem' }}>
+                              Save
+                            </button>
+                          </form>
+                        ) : (
+                          <div>
+                            <div className="muted" style={{ fontSize: '0.78rem' }}>
+                              Monthly Budget:{' '}
+                              <strong>
+                                {user.monthlyBudgetCents
+                                  ? `${user.monthlyBudgetCents / 100} ${user.defaultCurrency}`
+                                  : 'Not set'}
+                              </strong>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ minHeight: 28, padding: '0.2rem 0.55rem', fontSize: '0.75rem', marginTop: '0.2rem' }}
+                              onClick={() => {
+                                setBudgetInput(
+                                  user.monthlyBudgetCents ? String(user.monthlyBudgetCents / 100) : ''
+                                );
+                                setEditingBudget(true);
+                              }}
+                            >
+                              Update Monthly Spend
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {user.monthlyBudgetCents && user.monthlyBudgetCents > 0 ? (
+                      <div
+                        style={{
+                          height: 7,
+                          borderRadius: 999,
+                          background: 'var(--surface-muted)',
+                          overflow: 'hidden',
+                          marginBottom: '0.75rem',
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: '100%',
+                            width: `${Math.min(100, (totalSpend / (user.monthlyBudgetCents / 100)) * 100)}%`,
+                            background:
+                              totalSpend > user.monthlyBudgetCents / 100
+                                ? 'var(--danger)'
+                                : 'var(--primary)',
+                          }}
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+                      <div className="muted" style={{ fontSize: '0.8rem' }}>
+                        Showing:{' '}
+                        <strong>
+                          {selectedMonths.length === 0
+                            ? 'All Time'
+                            : selectedMonths
+                                .map((m) => recentMonths.find((r) => r.value === m)?.label ?? m)
+                                .join(', ')}
+                        </strong>{' '}
+                        ·{' '}
+                        <strong>
+                          {EXPENSE_CATEGORIES.find((c) => c.id === selectedCategory)?.label ?? 'All'}
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn ${filtersOpen ? 'btn-primary' : 'btn-secondary'}`}
+                        style={{ minHeight: 32, padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
+                        onClick={() => setFiltersOpen((prev) => !prev)}
+                      >
+                        <SlidersHorizontal size={13} /> {filtersOpen ? 'Hide Filters' : 'Filters'}
+                      </button>
+                    </div>
+
+                    {filtersOpen && (
+                      <div
+                        style={{
+                          marginTop: '0.75rem',
+                          paddingTop: '0.75rem',
+                          borderTop: '1px solid var(--border)',
+                        }}
+                      >
+                        <div className="muted" style={{ fontSize: '0.74rem', marginBottom: '0.35rem' }}>
+                          Months (select one or multiple)
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.65rem' }}>
+                          <button
+                            type="button"
+                            className={`tab-btn ${selectedMonths.length === 0 ? 'active' : ''}`}
+                            style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                            onClick={() => setSelectedMonths([])}
+                          >
+                            All Time
+                          </button>
+                          {recentMonths.map((m) => {
+                            const active = selectedMonths.includes(m.value);
+                            return (
+                              <button
+                                key={m.value}
+                                type="button"
+                                className={`tab-btn ${active ? 'active' : ''}`}
+                                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
+                                onClick={() =>
+                                  setSelectedMonths((prev) =>
+                                    prev.includes(m.value)
+                                      ? prev.filter((x) => x !== m.value)
+                                      : [...prev, m.value]
+                                  )
+                                }
+                              >
+                                {m.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="muted" style={{ fontSize: '0.74rem', marginBottom: '0.35rem' }}>
+                          Category
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                          {EXPENSE_CATEGORIES.map((cat) => (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              className={`tab-btn ${selectedCategory === cat.id ? 'active' : ''}`}
+                              style={{ padding: '0.28rem 0.6rem', fontSize: '0.75rem' }}
+                              onClick={() => setSelectedCategory(cat.id)}
+                            >
+                              {cat.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {expenses.length === 0 ? (
                     <div className="card empty-state">
                       <Receipt size={32} style={{ marginBottom: '0.5rem' }} />

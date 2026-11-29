@@ -3,12 +3,15 @@ package com.divide.api.controller;
 import com.divide.api.exception.ApiException;
 import com.divide.api.model.User;
 import com.divide.api.repository.UserRepository;
+import com.divide.api.service.SplitService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,13 +23,16 @@ public class UserController {
     public record UpdateProfileRequest(
             @Size(min = 1, max = 100) String name,
             @Size(max = 500) String avatarUrl,
-            @Size(min = 3, max = 3) String defaultCurrency
+            @Size(min = 3, max = 3) String defaultCurrency,
+            @PositiveOrZero BigDecimal monthlyBudget
     ) {}
 
     private final UserRepository userRepository;
+    private final SplitService splitService;
 
-    public UserController(UserRepository userRepository) {
+    public UserController(UserRepository userRepository, SplitService splitService) {
         this.userRepository = userRepository;
+        this.splitService = splitService;
     }
 
     @PatchMapping("/me")
@@ -46,6 +52,9 @@ public class UserController {
         }
         if (req.defaultCurrency() != null && !req.defaultCurrency().isBlank()) {
             user.setDefaultCurrency(req.defaultCurrency().trim().toUpperCase(Locale.ROOT));
+        }
+        if (req.monthlyBudget() != null) {
+            user.setMonthlyBudgetCents(splitService.toCents(req.monthlyBudget()));
         }
 
         user = userRepository.save(user);

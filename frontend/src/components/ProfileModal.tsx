@@ -16,6 +16,9 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
   const [name, setName] = useState(user.name);
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? '');
   const [currency, setCurrency] = useState(user.defaultCurrency || 'USD');
+  const [monthlyBudget, setMonthlyBudget] = useState(
+    user.monthlyBudgetCents ? String(user.monthlyBudgetCents / 100) : ''
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,6 +27,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
       setName(user.name);
       setAvatarUrl(user.avatarUrl ?? '');
       setCurrency(user.defaultCurrency || 'USD');
+      setMonthlyBudget(user.monthlyBudgetCents ? String(user.monthlyBudgetCents / 100) : '');
       setError(null);
     }
   }, [open, user]);
@@ -49,6 +53,7 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
         name,
         avatarUrl,
         defaultCurrency: currency,
+        monthlyBudget: monthlyBudget ? Number(monthlyBudget) : undefined,
       });
       onUpdated(res.user);
       onClose();
@@ -131,19 +136,33 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
           />
         </div>
 
-        <div className="field">
-          <label htmlFor="profile-currency">Default Currency</label>
-          <select
-            id="profile-currency"
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
-          >
-            {CURRENCIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+        <div className="grid-2">
+          <div className="field">
+            <label htmlFor="profile-currency">Default Currency</label>
+            <select
+              id="profile-currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              {CURRENCIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="profile-budget">Monthly Spend Budget</label>
+            <input
+              id="profile-budget"
+              type="number"
+              min="0"
+              step="0.01"
+              value={monthlyBudget}
+              onChange={(e) => setMonthlyBudget(e.target.value)}
+              placeholder="e.g., 15000"
+            />
+          </div>
         </div>
 
         <div className="row-between">
