@@ -52,11 +52,26 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+
+    const trimmedAvatar = avatarUrl.trim();
+    if (
+      trimmedAvatar &&
+      !trimmedAvatar.startsWith('/api/media/') &&
+      !trimmedAvatar.startsWith('data:') &&
+      !/^https?:\/\/.+/i.test(trimmedAvatar)
+    ) {
+      setError('Avatar URL must start with https:// or http:// (or upload a photo).');
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await api.updateProfile({
         name,
-        avatarUrl,
+        avatarUrl:
+          trimmedAvatar.startsWith('data:') && trimmedAvatar === (user.avatarUrl ?? '')
+            ? undefined
+            : trimmedAvatar,
         defaultCurrency: currency,
         monthlyBudget: monthlyBudget ? Number(monthlyBudget) : undefined,
       });
@@ -134,11 +149,19 @@ export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalPro
           <label htmlFor="profile-avatar-url">Or Avatar Image URL</label>
           <input
             id="profile-avatar-url"
-            type="url"
-            value={avatarUrl.startsWith('data:') ? '' : avatarUrl}
+            type="text"
+            inputMode="url"
+            value={
+              avatarUrl.startsWith('data:') || avatarUrl.startsWith('/api/media/')
+                ? ''
+                : avatarUrl
+            }
             onChange={(e) => setAvatarUrl(e.target.value)}
             placeholder="https://example.com/avatar.jpg"
           />
+          {avatarUrl.startsWith('/api/media/') && (
+            <span className="field-hint">Uploaded photo is ready to save.</span>
+          )}
         </div>
 
         <div className="grid-2">

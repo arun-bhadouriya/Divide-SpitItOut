@@ -3,6 +3,7 @@ package com.divide.api.exception;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -11,6 +12,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -32,10 +34,22 @@ public class GlobalExceptionHandler {
                 })
                 .toList();
 
+        String summary = details.stream()
+                .map(d -> d.get("path") + ": " + d.get("message"))
+                .collect(Collectors.joining("; "));
+
         Map<String, Object> error = new HashMap<>();
         error.put("code", "VALIDATION_ERROR");
-        error.put("message", "Invalid request payload");
+        error.put("message", summary.isEmpty() ? "Invalid request payload" : summary);
         error.put("details", details);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", error));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadable(HttpMessageNotReadableException ex) {
+        Map<String, Object> error = new HashMap<>();
+        error.put("code", "BAD_REQUEST");
+        error.put("message", "Malformed request payload");
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", error));
     }
 

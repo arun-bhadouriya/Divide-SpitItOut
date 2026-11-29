@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, resolveMediaUrl } from '../api/client';
 import type { Group, GroupCategory, User } from '../types';
 import { uploadCompressedImage } from '../utils/imageUpload';
 import { Modal } from './Modal';
@@ -191,6 +191,18 @@ export function EditGroupModal({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+
+    const trimmedImage = imageUrl.trim();
+    if (
+      trimmedImage &&
+      !trimmedImage.startsWith('/api/media/') &&
+      !trimmedImage.startsWith('data:') &&
+      !/^https?:\/\/.+/i.test(trimmedImage)
+    ) {
+      setError('Group image URL must start with https:// or http:// (or upload an image).');
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await api.updateGroup(group.id, {
@@ -199,7 +211,10 @@ export function EditGroupModal({
         category,
         currency,
         icon,
-        imageUrl,
+        imageUrl:
+          trimmedImage.startsWith('data:') && trimmedImage === (group.imageUrl ?? '')
+            ? undefined
+            : trimmedImage,
         simplifyDebts,
       });
       onUpdated(res.group);
@@ -302,6 +317,13 @@ export function EditGroupModal({
         <div className="field">
           <label htmlFor="edit-group-img">Group Image (Upload or URL)</label>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.4rem' }}>
+            {imageUrl && (
+              <img
+                src={resolveMediaUrl(imageUrl)}
+                alt={name}
+                style={{ width: 38, height: 38, borderRadius: 8, objectFit: 'cover', border: '1px solid var(--border)' }}
+              />
+            )}
             <label
               htmlFor="edit-group-upload"
               className="btn btn-secondary"
@@ -329,11 +351,15 @@ export function EditGroupModal({
           </div>
           <input
             id="edit-group-img"
-            type="url"
+            type="text"
+            inputMode="url"
             value={imageUrl.startsWith('data:') || imageUrl.startsWith('/api/media/') ? '' : imageUrl}
             onChange={(e) => setImageUrl(e.target.value)}
             placeholder="https://example.com/group-cover.jpg"
           />
+          {imageUrl.startsWith('/api/media/') && (
+            <span className="field-hint">Uploaded group image is ready to save.</span>
+          )}
         </div>
 
         <label

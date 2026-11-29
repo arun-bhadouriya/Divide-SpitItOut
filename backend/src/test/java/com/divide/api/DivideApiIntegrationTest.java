@@ -397,6 +397,14 @@ class DivideApiIntegrationTest {
         mockMvc.perform(get(mediaUrl))
                 .andExpect(status().isOk());
 
+        // Update profile with uploaded /api/media/{id} avatarUrl
+        mockMvc.perform(patch("/api/users/me")
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"avatarUrl\":\"" + mediaUrl + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.avatarUrl").value(mediaUrl));
+
         // Group with simplifyDebts=false and multi-currency expenses
         MvcResult groupRes = mockMvc.perform(post("/api/groups")
                         .header("Authorization", "Bearer " + alice.token())
@@ -413,6 +421,22 @@ class DivideApiIntegrationTest {
                 .andReturn();
         String groupId = objectMapper.readTree(groupRes.getResponse().getContentAsString())
                 .get("group").get("id").asText();
+
+        // Admin can patch group with uploaded mediaUrl and >500-char HTTPS imageUrl
+        mockMvc.perform(patch("/api/groups/" + groupId)
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Direct Debt Group\",\"imageUrl\":\"" + mediaUrl + "\",\"simplifyDebts\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.group.imageUrl").value(mediaUrl));
+
+        String longHttpsUrl = "https://example.com/images/cover.jpg?token=" + "a".repeat(600);
+        mockMvc.perform(patch("/api/groups/" + groupId)
+                        .header("Authorization", "Bearer " + alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageUrl\":\"" + longHttpsUrl + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.group.imageUrl").value(longHttpsUrl));
 
         MvcResult expRes = mockMvc.perform(post("/api/groups/" + groupId + "/expenses")
                         .header("Authorization", "Bearer " + alice.token())

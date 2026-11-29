@@ -30,7 +30,7 @@ public class GroupController {
             Group.Category category,
             @Size(min = 3, max = 3) String currency,
             @Size(max = 16) String icon,
-            @Size(max = 500) String imageUrl,
+            @Size(max = 2048) String imageUrl,
             List<String> memberIds,
             String parentGroupId,
             Boolean simplifyDebts
@@ -42,7 +42,7 @@ public class GroupController {
             Group.Category category,
             @Size(min = 3, max = 3) String currency,
             @Size(max = 16) String icon,
-            @Size(max = 500) String imageUrl,
+            @Size(max = 2048) String imageUrl,
             Boolean simplifyDebts
     ) {}
 

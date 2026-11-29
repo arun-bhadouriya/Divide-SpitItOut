@@ -26,7 +26,7 @@ public class UserController {
 
     public record UpdateProfileRequest(
             @Size(min = 1, max = 100) String name,
-            @Size(max = 500) String avatarUrl,
+            @Size(max = 2048) String avatarUrl,
             @Size(min = 3, max = 3) String defaultCurrency,
             @PositiveOrZero BigDecimal monthlyBudget
     ) {}
