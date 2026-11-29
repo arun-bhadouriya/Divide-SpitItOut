@@ -1,0 +1,15 @@
+de:
+  flapdoodle:
+    mongodb:
+      embedded:
+        version: 7.0.14
+
+app:
+  frontend-url: http://localhost:5173
+  mail:
+    from: no-reply@divide.app
+  jwt:
+    secret: test-jwt-secret-key-at-least-32-characters-long
+    expiration-ms: 604800000
+  cors:
+    allowed-origins: http://localhost:5173

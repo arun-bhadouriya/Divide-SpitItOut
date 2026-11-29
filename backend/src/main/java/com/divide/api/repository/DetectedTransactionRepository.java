@@ -1,0 +1,16 @@
+package com.divide.api.repository;
+
+import com.divide.api.model.DetectedTransaction;
+import org.springframework.data.mongodb.repository.MongoRepository;
+
+import java.util.List;
+import java.util.Optional;
+
+public interface DetectedTransactionRepository extends MongoRepository<DetectedTransaction, String> {
+    List<DetectedTransaction> findByUserIdAndStatusOrderByCreatedAtDesc(
+            String userId,
+            DetectedTransaction.Status status
+    );
+
+    Optional<DetectedTransaction> findByIdAndUserId(String id, String userId);
+}

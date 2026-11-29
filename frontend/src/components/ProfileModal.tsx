@@ -1,0 +1,160 @@
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { api, ApiError } from '../api/client';
+import type { User } from '../types';
+import { Modal } from './Modal';
+
+interface ProfileModalProps {
+  open: boolean;
+  user: User;
+  onClose: () => void;
+  onUpdated: (user: User) => void;
+}
+
+const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
+
+export function ProfileModal({ open, user, onClose, onUpdated }: ProfileModalProps) {
+  const [name, setName] = useState(user.name);
+  const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? '');
+  const [currency, setCurrency] = useState(user.defaultCurrency || 'USD');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setName(user.name);
+      setAvatarUrl(user.avatarUrl ?? '');
+      setCurrency(user.defaultCurrency || 'USD');
+      setError(null);
+    }
+  }, [open, user]);
+
+  function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAvatarUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await api.updateProfile({
+        name,
+        avatarUrl,
+        defaultCurrency: currency,
+      });
+      onUpdated(res.user);
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update profile');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Modal open={open} title="Your Profile & Preferences" onClose={onClose}>
+      {error && <div className="alert-error">{error}</div>}
+      <form onSubmit={handleSubmit}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1rem' }}>
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt={name}
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: '999px',
+                objectFit: 'cover',
+                border: '2px solid var(--primary)',
+              }}
+            />
+          ) : (
+            <div className="avatar-circle" style={{ width: 56, height: 56, fontSize: '1.1rem' }}>
+              {name.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div style={{ flex: 1 }}>
+            <label
+              htmlFor="profile-upload"
+              className="btn btn-secondary"
+              style={{ fontSize: '0.8rem', minHeight: 34 }}
+            >
+              Upload Photo
+            </label>
+            <input
+              id="profile-upload"
+              type="file"
+              accept="image/*"
+              className="visually-hidden"
+              onChange={handleFileUpload}
+            />
+            {avatarUrl && (
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                style={{ marginLeft: '0.4rem', fontSize: '0.78rem' }}
+                onClick={() => setAvatarUrl('')}
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="profile-name">Full Name</label>
+          <input
+            id="profile-name"
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="profile-avatar-url">Or Avatar Image URL</label>
+          <input
+            id="profile-avatar-url"
+            type="url"
+            value={avatarUrl.startsWith('data:') ? '' : avatarUrl}
+            onChange={(e) => setAvatarUrl(e.target.value)}
+            placeholder="https://example.com/avatar.jpg"
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor="profile-currency">Default Currency</label>
+          <select
+            id="profile-currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+          >
+            {CURRENCIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="row-between">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={loading}>
+            {loading ? 'Saving...' : 'Save Profile'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
