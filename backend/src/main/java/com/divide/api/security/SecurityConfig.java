@@ -53,6 +53,8 @@ public class SecurityConfig {
                                 "/health",
                                 "/api/auth/register",
                                 "/api/auth/login",
+                                "/api/auth/forgot-password",
+                                "/api/auth/reset-password",
                                 "/api/invites/*",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",

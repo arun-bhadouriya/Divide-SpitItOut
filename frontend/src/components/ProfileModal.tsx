@@ -1,6 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { Smartphone } from 'lucide-react';
-import { api, ApiError, getStoredIngestKey, resolveMediaUrl } from '../api/client';
+import { api, ApiError, getStoredIngestKey, resolveMediaUrl, setStoredToken } from '../api/client';
 import { isAndroidNativeApp } from '../native/transactionListener';
 import type { User } from '../types';
 import { getAndroidCompanionPref } from '../utils/androidCompanion';
@@ -33,6 +33,12 @@ export function ProfileModal({
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwStatus, setPwStatus] = useState<string | null>(null);
+  const [pwSaving, setPwSaving] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -43,6 +49,33 @@ export function ProfileModal({
       setError(null);
     }
   }, [open, user]);
+
+  async function handleChangePassword() {
+    setError(null);
+    setPwStatus(null);
+    if (!currentPassword || newPassword.length < 6) {
+      setError('Enter your current password and a new password of at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      const res = await api.changePassword({ currentPassword, newPassword });
+      setStoredToken(res.token);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwStatus(res.message);
+      setShowChangePw(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to change password');
+    } finally {
+      setPwSaving(false);
+    }
+  }
 
   async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -242,6 +275,58 @@ export function ProfileModal({
             </div>
           </div>
         )}
+
+        <div className="card" style={{ marginBottom: '1rem', padding: '0.75rem 0.9rem', background: 'var(--surface-muted)' }}>
+          <div className="row-between">
+            <strong style={{ fontSize: '0.84rem' }}>Account Password</strong>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ minHeight: 30, padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
+              onClick={() => {
+                setShowChangePw((v) => !v);
+                setPwStatus(null);
+              }}
+            >
+              {showChangePw ? 'Cancel' : 'Change Password'}
+            </button>
+          </div>
+          {pwStatus && (
+            <p style={{ margin: '0.45rem 0 0', fontSize: '0.78rem', color: 'var(--primary-dark)' }}>
+              {pwStatus}
+            </p>
+          )}
+          {showChangePw && (
+            <div className="stack" style={{ marginTop: '0.65rem' }}>
+              <input
+                type="password"
+                placeholder="Current password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+              />
+              <input
+                type="password"
+                placeholder="New password (min 6 chars)"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+              <input
+                type="password"
+                placeholder="Confirm new password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={pwSaving}
+                onClick={handleChangePassword}
+              >
+                {pwSaving ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="row-between">
           <button type="button" className="btn btn-secondary" onClick={onClose}>

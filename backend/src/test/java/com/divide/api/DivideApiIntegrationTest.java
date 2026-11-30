@@ -1,5 +1,6 @@
 package com.divide.api;
 
+import com.divide.api.model.PasswordResetToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,12 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -508,6 +515,94 @@ class DivideApiIntegrationTest {
 
         mockMvc.perform(delete("/api/groups/" + groupId)
                         .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void passwordResetAndChangePasswordRevokeOldSessions() throws Exception {
+        AuthUser alice = register("Alice", "alice.reset@example.com");
+
+        // Anti-enumeration: unknown email still returns 200
+        mockMvc.perform(post("/api/auth/forgot-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"nobody@example.com\"}"))
+                .andExpect(status().isOk());
+
+        // Real user forgot-password stores a hashed reset token
+        mockMvc.perform(post("/api/auth/forgot-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"alice.reset@example.com\"}"))
+                .andExpect(status().isOk());
+
+        assertThat(mongoTemplate.findAll(PasswordResetToken.class)).hasSize(1);
+
+        // Insert deterministic code + token to verify 6-digit code brute-force protection & reset
+        mongoTemplate.dropCollection(PasswordResetToken.class);
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        String rawToken = "test_reset_token_abc123";
+        String rawCode = "654321";
+
+        PasswordResetToken prt = new PasswordResetToken();
+        prt.setUserId(alice.id());
+        prt.setEmail("alice.reset@example.com");
+        prt.setTokenHash(HexFormat.of().formatHex(md.digest(rawToken.getBytes(StandardCharsets.UTF_8))));
+        prt.setCodeHash(HexFormat.of().formatHex(md.digest((alice.id() + ":" + rawCode).getBytes(StandardCharsets.UTF_8))));
+        prt.setExpiresAt(Instant.now().plus(15, ChronoUnit.MINUTES));
+        mongoTemplate.insert(prt);
+
+        // Wrong code fails (400)
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"alice.reset@example.com\",\"code\":\"000000\",\"newPassword\":\"newpass123\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Correct 6-digit code resets password
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"alice.reset@example.com\",\"code\":\"654321\",\"newPassword\":\"newpass123\"}"))
+                .andExpect(status().isOk());
+
+        // Old JWT is immediately revoked (401)
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + alice.token()))
+                .andExpect(status().isUnauthorized());
+
+        // Re-using same token fails (400)
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"" + rawToken + "\",\"newPassword\":\"another123\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Login with new password succeeds
+        MvcResult loginRes = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"alice.reset@example.com\",\"password\":\"newpass123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token2 = objectMapper.readTree(loginRes.getResponse().getContentAsString()).get("token").asText();
+
+        // Change password with wrong current password fails (400)
+        mockMvc.perform(post("/api/auth/change-password")
+                        .header("Authorization", "Bearer " + token2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"wrongpass\",\"newPassword\":\"finalpass123\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Change password succeeds, issues token3, and revokes token2
+        MvcResult changeRes = mockMvc.perform(post("/api/auth/change-password")
+                        .header("Authorization", "Bearer " + token2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"newpass123\",\"newPassword\":\"finalpass123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token3 = objectMapper.readTree(changeRes.getResponse().getContentAsString()).get("token").asText();
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + token2))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + token3))
                 .andExpect(status().isOk());
     }
 }

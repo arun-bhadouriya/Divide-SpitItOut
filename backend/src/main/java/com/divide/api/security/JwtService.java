@@ -41,23 +41,36 @@ public class JwtService {
     }
 
     public String generateToken(String userId, String email) {
+        return generateToken(userId, email, 0);
+    }
+
+    public String generateToken(String userId, String email, int tokenVersion) {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + expirationMs);
         return Jwts.builder()
                 .subject(userId)
                 .claim("email", email)
+                .claim("tv", tokenVersion)
                 .issuedAt(now)
                 .expiration(expiry)
                 .signWith(secretKey)
                 .compact();
     }
 
-    public String extractUserId(String token) {
-        Claims claims = Jwts.parser()
+    public Claims extractAllClaims(String token) {
+        return Jwts.parser()
                 .verifyWith(secretKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-        return claims.getSubject();
+    }
+
+    public String extractUserId(String token) {
+        return extractAllClaims(token).getSubject();
+    }
+
+    public int extractTokenVersion(Claims claims) {
+        Integer tv = claims.get("tv", Integer.class);
+        return tv != null ? tv : 0;
     }
 }

@@ -55,4 +55,37 @@ public class EmailService {
         log.info("Sent group invite email to={} for group=\"{}\"", toEmail, groupName);
         return true;
     }
+
+    public boolean sendPasswordReset(String toEmail, String userName, String resetUrl, String code) {
+        String subject = "Reset your Divide password";
+        String greeting = (userName != null && !userName.isBlank()) ? userName.trim() : "there";
+        String body = """
+                Hi %s,
+
+                We received a request to reset your Divide password.
+
+                Your 6-digit verification code (for the mobile app or web):
+                %s
+
+                Or reset directly via link:
+                %s
+
+                This code and link expire in 15 minutes. If you didn't request this, you can safely ignore this email.
+                """.formatted(greeting, code, resetUrl);
+
+        if (mailSender == null || mailUsername == null || mailUsername.isBlank()) {
+            log.info("[DEV EMAIL] SMTP not configured. Password reset for={} | code={} | link={}",
+                    toEmail, code, resetUrl);
+            return false;
+        }
+
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(fromAddress);
+        message.setTo(toEmail);
+        message.setSubject(subject);
+        message.setText(body);
+        mailSender.send(message);
+        log.info("Sent password reset email to={}", toEmail);
+        return true;
+    }
 }

@@ -169,6 +169,32 @@ export const api = {
     });
   },
 
+  forgotPassword(email: string) {
+    return request<{ message: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  resetPassword(payload: {
+    email?: string;
+    token?: string;
+    code?: string;
+    newPassword: string;
+  }) {
+    return request<{ message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  changePassword(payload: { currentPassword: string; newPassword: string }) {
+    return request<{ user: User; token: string; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   me() {
     return request<{
       user: User;

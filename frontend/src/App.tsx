@@ -94,6 +94,13 @@ function extractInviteTokenFromPath(): string | null {
   return match ? match[1] : null;
 }
 
+function extractResetTokenFromUrl(): string | null {
+  if (!window.location.pathname.startsWith('/reset-password')) return null;
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token')?.trim();
+  return token || null;
+}
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
@@ -102,6 +109,7 @@ export function App() {
   const [reSyncPairingUrl, setReSyncPairingUrl] = useState<string | null>(null);
 
   const [inviteToken, setInviteToken] = useState<string | null>(extractInviteTokenFromPath);
+  const [resetPasswordToken, setResetPasswordToken] = useState<string | null>(extractResetTokenFromUrl);
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [sharedSmsText, setSharedSmsText] = useState<string>(() => {
     const fromUrl = extractSharedSmsFromUrl();
@@ -524,6 +532,13 @@ export function App() {
           </div>
         )}
         <AuthPage
+          initialResetToken={resetPasswordToken}
+          onResetTokenConsumed={() => {
+            setResetPasswordToken(null);
+            if (window.location.pathname.startsWith('/reset-password')) {
+              window.history.replaceState({}, '', '/');
+            }
+          }}
           onAuthenticated={(u) => {
             setUser(u);
             refreshPairingAndReingest(u, { isFreshLogin: true });

@@ -35,6 +35,9 @@ public class User {
     private String defaultCurrency = "USD";
     private Long monthlyBudgetCents;
 
+    @JsonIgnore
+    private int tokenVersion = 0;
+
     @CreatedDate
     private Instant createdAt;
 
@@ -67,6 +70,9 @@ public class User {
 
     public Long getMonthlyBudgetCents() { return monthlyBudgetCents; }
     public void setMonthlyBudgetCents(Long monthlyBudgetCents) { this.monthlyBudgetCents = monthlyBudgetCents; }
+
+    public int getTokenVersion() { return tokenVersion; }
+    public void setTokenVersion(int tokenVersion) { this.tokenVersion = tokenVersion; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
