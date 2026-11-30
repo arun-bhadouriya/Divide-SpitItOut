@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildAndroidPairingUrl,
   getAndroidCompanionPref,
+  getCompanionApkUrl,
+  getDevicePlatform,
+  getPlayApkUrl,
   setAndroidCompanionPref,
 } from '../src/utils/androidCompanion.ts';
 
@@ -40,4 +43,15 @@ test('getAndroidCompanionPref and setAndroidCompanionPref persist enable/later c
   assert.equal(getAndroidCompanionPref(), 'enabled');
   setAndroidCompanionPref(null);
   assert.equal(getAndroidCompanionPref(), null);
+});
+
+test('getCompanionApkUrl and getPlayApkUrl return expected download paths', () => {
+  assert.equal(getCompanionApkUrl(), '/downloads/divide-android.apk');
+  assert.equal(getPlayApkUrl(), '/downloads/divide-android-play.apk');
+});
+
+test('getDevicePlatform detects android, ios, and desktop user agents', () => {
+  assert.equal(getDevicePlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)'), 'android');
+  assert.equal(getDevicePlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'), 'ios');
+  assert.equal(getDevicePlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'), 'desktop');
 });

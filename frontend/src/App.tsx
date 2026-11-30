@@ -16,7 +16,9 @@ import {
   getStoredIngestKey,
   getStoredToken,
   getTransactionApiBase,
+  setStoredIngestKey,
   setStoredToken,
+  setUnauthorizedHandler,
 } from './api/client';
 import { AuthPage } from './components/AuthPage';
 import { BalancesTab } from './components/BalancesTab';
@@ -32,14 +34,18 @@ import {
 import { InstallPwaBanner } from './components/InstallPwaBanner';
 import { AndroidAutoDetectBanner } from './components/AndroidAutoDetectBanner';
 import { AndroidMicroserviceModal } from './components/AndroidMicroserviceModal';
+import { MobileAppModal } from './components/MobileAppModal';
+import { PlatformOsIcon } from './components/PlatformIcons';
 import { MembersTab } from './components/MembersTab';
 import { PendingTransactionsModal } from './components/PendingTransactionsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
-import { syncNativeTransactionListener } from './native/transactionListener';
+import { isAndroidNativeApp, syncNativeTransactionListener } from './native/transactionListener';
 import {
+  buildAndroidPairingUrl,
   getAndroidCompanionPref,
+  getDevicePlatform,
   isAndroidWebBrowser,
   setAndroidCompanionPref,
   type AndroidCompanionPref,
@@ -91,6 +97,8 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
+  const [reSyncPairingUrl, setReSyncPairingUrl] = useState<string | null>(null);
 
   const [inviteToken, setInviteToken] = useState<string | null>(extractInviteTokenFromPath);
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
@@ -107,6 +115,8 @@ export function App() {
   const [pendingTransactions, setPendingTransactions] = useState<DetectedTransaction[]>([]);
   const [showPendingModal, setShowPendingModal] = useState(false);
   const [showAndroidSetupModal, setShowAndroidSetupModal] = useState(false);
+  const [showMobileAppModal, setShowMobileAppModal] = useState(false);
+  const devicePlatform = useMemo(() => getDevicePlatform(), []);
   const [androidPref, setAndroidPref] = useState<AndroidCompanionPref>(() =>
     getAndroidCompanionPref()
   );
@@ -152,6 +162,77 @@ export function App() {
     setErrorBanner(err instanceof ApiError ? err.message : fallback);
   }, []);
 
+  const refreshPairingAndReingest = useCallback(
+    async (
+      authenticatedUser: User,
+      options: { isFreshLogin?: boolean; hasIngestKeyOnServer?: boolean } = {}
+    ) => {
+      try {
+        const flushed = await api.flushPwaIngestQueue();
+        if (flushed > 0) {
+          setInfoBanner(`Synced ${flushed} queued transaction(s) after sign-in.`);
+          api
+            .getPendingTransactions()
+            .then((r) => setPendingTransactions(r.transactions))
+            .catch(() => {});
+        }
+      } catch {
+        // ignore transient queue errors
+      }
+
+      const companionEnabled =
+        isAndroidNativeApp() ||
+        (isAndroidWebBrowser() && getAndroidCompanionPref() === 'enabled');
+      const existingKey = getStoredIngestKey();
+
+      if (
+        companionEnabled &&
+        (options.isFreshLogin || !existingKey || options.hasIngestKeyOnServer === false)
+      ) {
+        try {
+          const res = await api.generateIngestKey();
+          setStoredIngestKey(res.ingestKey);
+          await syncNativeTransactionListener(getTransactionApiBase(), res.ingestKey);
+
+          if (isAndroidWebBrowser()) {
+            const pairUrl = buildAndroidPairingUrl({
+              apiUrl: getTransactionApiBase(),
+              ingestKey: res.ingestKey,
+              webUrl: window.location.origin,
+              userName: authenticatedUser.name,
+            });
+            setReSyncPairingUrl(pairUrl);
+            setInfoBanner(
+              'Pairing key refreshed after sign-in. Tap "Re-sync Android App" to update your phone.'
+            );
+          }
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+
+      const fallbackToken = getStoredIngestKey() || getStoredToken();
+      if (fallbackToken) {
+        await syncNativeTransactionListener(getTransactionApiBase(), fallbackToken);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      syncNativeTransactionListener('', '');
+      setUser(null);
+      setGroups([]);
+      setSelectedGroupId(null);
+      setActiveGroup(null);
+      setReSyncPairingUrl(null);
+      setInfoBanner('Session expired or auth key changed. Please sign in to re-sync pairing.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   useEffect(() => {
     const token = getStoredToken();
     if (!token) {
@@ -162,12 +243,14 @@ export function App() {
       .me()
       .then((res) => {
         setUser(res.user);
-        const listenerToken = getStoredIngestKey() || token;
-        syncNativeTransactionListener(getTransactionApiBase(), listenerToken);
+        refreshPairingAndReingest(res.user, {
+          isFreshLogin: false,
+          hasIngestKeyOnServer: res.hasIngestKey,
+        });
       })
       .catch(() => setStoredToken(null))
       .finally(() => setBootstrapping(false));
-  }, []);
+  }, [refreshPairingAndReingest]);
 
   useEffect(() => {
     if (!inviteToken) return;
@@ -409,6 +492,20 @@ export function App() {
     return (
       <div>
         <InstallPwaBanner />
+        {infoBanner && (
+          <div
+            role="status"
+            style={{
+              background: '#fef3c7',
+              borderBottom: '1px solid #fcd34d',
+              padding: '0.65rem 1rem',
+              textAlign: 'center',
+              fontSize: '0.88rem',
+            }}
+          >
+            {infoBanner}
+          </div>
+        )}
         {invitePreview && (
           <div
             style={{
@@ -427,10 +524,7 @@ export function App() {
         <AuthPage
           onAuthenticated={(u) => {
             setUser(u);
-            const tok = getStoredIngestKey() || getStoredToken();
-            if (tok) {
-              syncNativeTransactionListener(getTransactionApiBase(), tok);
-            }
+            refreshPairingAndReingest(u, { isFreshLogin: true });
           }}
         />
       </div>
@@ -457,30 +551,54 @@ export function App() {
           </div>
           <strong>{activeGroup ? activeGroup.name : 'Divide'}</strong>
         </div>
-        {activeGroup ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <button
             type="button"
-            className="btn btn-primary"
-            style={{ padding: '0.4rem 0.7rem', minHeight: 36 }}
-            onClick={() => {
-              setEditingExpense(null);
-              setShowAddExpense(true);
-            }}
-            aria-label="Add expense"
+            className="btn btn-secondary"
+            style={{ padding: '0.4rem 0.55rem', minHeight: 36 }}
+            onClick={() => setShowMobileAppModal(true)}
+            aria-label={
+              devicePlatform === 'android'
+                ? 'Download Android app'
+                : devicePlatform === 'ios'
+                  ? 'iPhone app and shortcuts'
+                  : 'Download mobile apps'
+            }
+            title={
+              devicePlatform === 'android'
+                ? 'Download Android App'
+                : devicePlatform === 'ios'
+                  ? 'iPhone App & Shortcuts'
+                  : 'Mobile Apps'
+            }
           >
-            <Plus size={16} />
+            <PlatformOsIcon platform={devicePlatform} size={17} />
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ padding: '0.4rem 0.7rem', minHeight: 36 }}
-            onClick={() => setShowCreateGroup(true)}
-            aria-label="New group"
-          >
-            <Plus size={16} />
-          </button>
-        )}
+          {activeGroup ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '0.4rem 0.7rem', minHeight: 36 }}
+              onClick={() => {
+                setEditingExpense(null);
+                setShowAddExpense(true);
+              }}
+              aria-label="Add expense"
+            >
+              <Plus size={16} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '0.4rem 0.7rem', minHeight: 36 }}
+              onClick={() => setShowCreateGroup(true)}
+              aria-label="New group"
+            >
+              <Plus size={16} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div
@@ -502,6 +620,7 @@ export function App() {
           onLogout={handleLogout}
           onGroupQueryChange={setGroupQuery}
           onOpenPending={() => setShowPendingModal(true)}
+          onOpenMobileApp={() => setShowMobileAppModal(true)}
           onSelectGroup={handleSelectGroup}
         />
 
@@ -514,6 +633,48 @@ export function App() {
                 setAndroidPref('later');
               }}
             />
+          )}
+
+          {infoBanner && (
+            <div
+              className="card row-between"
+              role="status"
+              style={{
+                marginBottom: '0.85rem',
+                background: 'var(--primary-soft)',
+                borderColor: '#a7f3d0',
+                padding: '0.7rem 0.9rem',
+                gap: '0.6rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <span style={{ fontSize: '0.84rem', color: 'var(--primary-dark)' }}>
+                {infoBanner}
+              </span>
+              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                {reSyncPairingUrl && (
+                  <a
+                    href={reSyncPairingUrl}
+                    className="btn btn-primary"
+                    style={{ minHeight: 30, padding: '0.25rem 0.65rem', fontSize: '0.76rem' }}
+                    onClick={() => setReSyncPairingUrl(null)}
+                  >
+                    Re-sync Android App
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ minHeight: 28, padding: '0.15rem 0.45rem', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    setInfoBanner(null);
+                    setReSyncPairingUrl(null);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
           )}
 
           {errorBanner && (
@@ -888,6 +1049,13 @@ export function App() {
         onClose={() => setShowAndroidSetupModal(false)}
         onEnabledChange={() => setAndroidPref(getAndroidCompanionPref())}
         onOpenDetectedDebits={() => setShowPendingModal(true)}
+      />
+
+      <MobileAppModal
+        open={showMobileAppModal}
+        userName={user.name}
+        onClose={() => setShowMobileAppModal(false)}
+        onOpenAndroidPairing={() => setShowAndroidSetupModal(true)}
       />
     </div>
   );

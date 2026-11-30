@@ -15,10 +15,56 @@ import type {
 
 const TOKEN_KEY = 'divide_jwt_token';
 const INGEST_KEY_STORAGE = 'divide_ingest_key';
+const PWA_INGEST_QUEUE_KEY = 'divide_pwa_ingest_queue';
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
 const TRANSACTION_API_BASE = (
   import.meta.env.VITE_TRANSACTION_API_URL || API_BASE
 ).replace(/\/+$/, '');
+
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
+export interface QueuedPwaIngest {
+  rawText: string;
+  source: string;
+  queuedAt: string;
+}
+
+export function getPwaIngestQueue(): QueuedPwaIngest[] {
+  try {
+    const raw = localStorage.getItem(PWA_INGEST_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePwaIngest(rawText: string, source = 'SMS'): void {
+  try {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const current = getPwaIngestQueue();
+    if (current.some((item) => item.rawText === trimmed)) return;
+    const next = [...current.slice(-24), { rawText: trimmed, source, queuedAt: new Date().toISOString() }];
+    localStorage.setItem(PWA_INGEST_QUEUE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function clearPwaIngestQueue(): void {
+  try {
+    localStorage.removeItem(PWA_INGEST_QUEUE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export function getTransactionApiBase(): string {
   return TRANSACTION_API_BASE || window.location.origin;
@@ -89,6 +135,10 @@ async function request<T>(
 
   if (!res.ok) {
     const err = data?.error;
+    if (res.status === 401 && token && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+      setStoredToken(null);
+      unauthorizedHandler?.();
+    }
     throw new ApiError(
       res.status,
       err?.code ?? 'REQUEST_FAILED',
@@ -116,7 +166,13 @@ export const api = {
   },
 
   me() {
-    return request<{ user: User; hasIngestKey?: boolean }>('/api/auth/me');
+    return request<{
+      user: User;
+      hasIngestKey?: boolean;
+      emailAlias?: string;
+      ingestEmailAddress?: string;
+      ingestEmailDomain?: string;
+    }>('/api/auth/me');
   },
 
   generateIngestKey() {
@@ -125,6 +181,13 @@ export const api = {
 
   revokeIngestKey() {
     return request<{ revoked: boolean }>('/api/auth/ingest-key', { method: 'DELETE' });
+  },
+
+  generateEmailAlias() {
+    return request<{ emailAlias: string; ingestEmailAddress: string; ingestEmailDomain: string }>(
+      '/api/auth/email-alias',
+      { method: 'POST' }
+    );
   },
 
   uploadMedia(file: Blob, filename = 'upload.jpg') {
@@ -380,15 +443,57 @@ export const api = {
   },
 
   // Detected Debit Transactions Inbox (Transaction Microservice)
-  ingestSmsTransaction(rawText: string, source = 'SMS') {
-    return request<{ ignored: boolean; reason?: string; transaction?: DetectedTransaction }>(
-      '/api/transactions/ingest',
-      {
-        method: 'POST',
-        body: JSON.stringify({ rawText, source }),
-      },
-      TRANSACTION_API_BASE
-    );
+  async ingestSmsTransaction(rawText: string, source = 'SMS') {
+    try {
+      return await request<{ ignored: boolean; reason?: string; transaction?: DetectedTransaction }>(
+        '/api/transactions/ingest',
+        {
+          method: 'POST',
+          body: JSON.stringify({ rawText, source }),
+        },
+        TRANSACTION_API_BASE
+      );
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status === 401 || err.status >= 500) {
+        enqueuePwaIngest(rawText, source);
+      }
+      throw err;
+    }
+  },
+
+  async flushPwaIngestQueue(): Promise<number> {
+    const queue = getPwaIngestQueue();
+    if (queue.length === 0) return 0;
+
+    const remaining: QueuedPwaIngest[] = [];
+    let delivered = 0;
+
+    for (const item of queue) {
+      try {
+        await request<{ ignored: boolean; transaction?: DetectedTransaction }>(
+          '/api/transactions/ingest',
+          {
+            method: 'POST',
+            body: JSON.stringify({ rawText: item.rawText, source: item.source }),
+          },
+          TRANSACTION_API_BASE
+        );
+        delivered += 1;
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    try {
+      if (remaining.length === 0) {
+        localStorage.removeItem(PWA_INGEST_QUEUE_KEY);
+      } else {
+        localStorage.setItem(PWA_INGEST_QUEUE_KEY, JSON.stringify(remaining));
+      }
+    } catch {
+      // ignore storage failures
+    }
+    return delivered;
   },
 
   getPendingTransactions() {

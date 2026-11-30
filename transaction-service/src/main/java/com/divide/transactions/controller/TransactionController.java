@@ -32,8 +32,35 @@ import java.util.Optional;
 @RestController
 public class TransactionController {
 
-    public record IngestRequest(@NotBlank @Size(max = 1000) String rawText, String source, String idempotencyKey) {}
+    public record IngestRequest(
+            @NotBlank @Size(max = 8000) String rawText,
+            String source,
+            String idempotencyKey,
+            @Size(max = 300) String subject,
+            @Size(max = 200) String sender,
+            Long amountCents,
+            @Size(max = 8) String currency,
+            @Size(max = 120) String merchant,
+            @Size(max = 50) String category
+    ) {}
+
+    public record EmailIngestRequest(
+            String alias,
+            @Size(max = 200) String from,
+            @Size(max = 300) String subject,
+            @Size(max = 20000) String textBody,
+            @Size(max = 50000) String htmlBody,
+            @Size(max = 300) String messageId
+    ) {}
+
     public record MarkAddedRequest(String groupId) {}
+
+    public record UpdateTransactionRequest(
+            Long amountCents,
+            @Size(max = 8) String currency,
+            @Size(max = 120) String merchant,
+            @Size(max = 50) String category
+    ) {}
 
     private final DetectedTransactionRepository repository;
     private final TransactionParserService parserService;
@@ -64,6 +91,8 @@ public class TransactionController {
         out.put("merchant", tx.getMerchant());
         out.put("category", tx.getCategory());
         out.put("source", tx.getSource());
+        out.put("sender", tx.getSender());
+        out.put("subject", tx.getSubject());
         out.put("status", tx.getStatus());
         out.put("addedGroupId", tx.getAddedGroupId());
         out.put("createdAt", tx.getCreatedAt());
@@ -76,19 +105,93 @@ public class TransactionController {
             Authentication auth
     ) {
         String userId = (String) auth.getPrincipal();
-        Optional<TransactionParserService.ParsedTransaction> parsedOpt = parserService.parseDebitSms(req.rawText());
+        return processIngest(
+                userId,
+                req.rawText(),
+                req.source() != null && !req.source().isBlank() ? req.source().trim() : "SMS",
+                req.idempotencyKey(),
+                req.subject(),
+                req.sender(),
+                req.amountCents(),
+                req.currency(),
+                req.merchant(),
+                req.category()
+        );
+    }
 
-        if (parsedOpt.isEmpty()) {
+    @PostMapping("/api/transactions/ingest/email")
+    public ResponseEntity<Map<String, Object>> ingestEmail(
+            @Valid @RequestBody EmailIngestRequest req,
+            Authentication auth
+    ) {
+        String userId = (String) auth.getPrincipal();
+        String body = (req.textBody() != null && !req.textBody().isBlank())
+                ? req.textBody()
+                : TransactionParserService.stripHtml(req.htmlBody());
+
+        if (body == null || body.isBlank()) {
             return ResponseEntity.ok(Map.of(
                     "ignored", true,
-                    "reason", "SMS is not a recognizable debit transaction"
+                    "reason", "Email body is empty"
             ));
         }
 
-        TransactionParserService.ParsedTransaction parsed = parsedOpt.get();
-        String normalizedText = req.rawText().trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
-        String fpSource = (req.idempotencyKey() != null && !req.idempotencyKey().isBlank())
-                ? "KEY:" + req.idempotencyKey().trim()
+        String truncatedRaw = body.length() > 4000 ? body.substring(0, 4000) : body;
+        return processIngest(
+                userId,
+                truncatedRaw,
+                "EMAIL",
+                req.messageId(),
+                req.subject(),
+                req.from(),
+                null,
+                null,
+                null,
+                null
+        );
+    }
+
+    private ResponseEntity<Map<String, Object>> processIngest(
+            String userId,
+            String rawText,
+            String source,
+            String idempotencyKey,
+            String subject,
+            String sender,
+            Long overrideAmountCents,
+            String overrideCurrency,
+            String overrideMerchant,
+            String overrideCategory
+    ) {
+        TransactionParserService.ParsedTransaction parsed;
+        if (overrideAmountCents != null && overrideAmountCents > 0) {
+            Optional<TransactionParserService.ParsedTransaction> fallbackParsed =
+                    parserService.parseDebitText(rawText, subject, sender);
+            String cur = (overrideCurrency != null && !overrideCurrency.isBlank())
+                    ? overrideCurrency.trim().toUpperCase(Locale.ROOT)
+                    : fallbackParsed.map(TransactionParserService.ParsedTransaction::currency).orElse("INR");
+            String merch = (overrideMerchant != null && !overrideMerchant.isBlank())
+                    ? overrideMerchant.trim()
+                    : fallbackParsed.map(TransactionParserService.ParsedTransaction::merchant).orElse("Card / Wallet Spend");
+            String cat = (overrideCategory != null && !overrideCategory.isBlank())
+                    ? overrideCategory.trim().toLowerCase(Locale.ROOT)
+                    : fallbackParsed.map(TransactionParserService.ParsedTransaction::category).orElse("general");
+            parsed = new TransactionParserService.ParsedTransaction(overrideAmountCents, cur, merch, cat);
+        } else {
+            Optional<TransactionParserService.ParsedTransaction> parsedOpt =
+                    parserService.parseDebitText(rawText, subject, sender);
+            if (parsedOpt.isEmpty()) {
+                return ResponseEntity.ok(Map.of(
+                        "ignored", true,
+                        "reason", "Message is not a recognizable debit transaction"
+                ));
+            }
+            parsed = parsedOpt.get();
+        }
+
+        String normalizedText = rawText.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        String fpSource = (idempotencyKey != null && !idempotencyKey.isBlank())
+                ? "KEY:" + idempotencyKey.trim()
                 : parsed.amountCents() + "|" + parsed.currency() + "|" + normalizedText;
         String fingerprint = sha256Hex(fpSource);
 
@@ -106,12 +209,18 @@ public class TransactionController {
 
         DetectedTransaction tx = new DetectedTransaction();
         tx.setUserId(userId);
-        tx.setRawText(req.rawText().trim());
+        tx.setRawText(rawText.trim());
         tx.setAmountCents(parsed.amountCents());
         tx.setCurrency(parsed.currency());
         tx.setMerchant(parsed.merchant());
         tx.setCategory(parsed.category());
-        tx.setSource(req.source() != null && !req.source().isBlank() ? req.source().trim() : "SMS");
+        tx.setSource(source);
+        if (sender != null && !sender.isBlank()) {
+            tx.setSender(sender.trim());
+        }
+        if (subject != null && !subject.isBlank()) {
+            tx.setSubject(subject.trim());
+        }
         tx.setStatus(DetectedTransaction.Status.PENDING);
         tx.setFingerprint(fingerprint);
 
@@ -131,6 +240,54 @@ public class TransactionController {
                 .map(this::format)
                 .toList();
         return Map.of("transactions", items);
+    }
+
+    @GetMapping("/api/transactions")
+    public Map<String, Object> listTransactions(
+            @RequestParam(required = false, defaultValue = "ALL") String status,
+            Authentication auth
+    ) {
+        String userId = (String) auth.getPrincipal();
+        List<DetectedTransaction> list;
+        if (status == null || status.isBlank() || status.equalsIgnoreCase("ALL")) {
+            list = repository.findTop100ByUserIdOrderByCreatedAtDesc(userId);
+        } else {
+            DetectedTransaction.Status parsedStatus;
+            try {
+                parsedStatus = DetectedTransaction.Status.valueOf(status.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid status filter");
+            }
+            list = repository.findTop100ByUserIdAndStatusOrderByCreatedAtDesc(userId, parsedStatus);
+        }
+        return Map.of("transactions", list.stream().map(this::format).toList());
+    }
+
+    @PatchMapping("/api/transactions/{transactionId}")
+    public Map<String, Object> updateTransaction(
+            @PathVariable String transactionId,
+            @Valid @RequestBody UpdateTransactionRequest req,
+            Authentication auth
+    ) {
+        String userId = (String) auth.getPrincipal();
+        DetectedTransaction tx = repository.findByIdAndUserId(transactionId, userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found"));
+
+        if (req.amountCents() != null && req.amountCents() > 0) {
+            tx.setAmountCents(req.amountCents());
+        }
+        if (req.currency() != null && !req.currency().isBlank()) {
+            tx.setCurrency(req.currency().trim().toUpperCase(Locale.ROOT));
+        }
+        if (req.merchant() != null && !req.merchant().isBlank()) {
+            tx.setMerchant(req.merchant().trim());
+        }
+        if (req.category() != null && !req.category().isBlank()) {
+            tx.setCategory(req.category().trim().toLowerCase(Locale.ROOT));
+        }
+
+        tx = repository.save(tx);
+        return Map.of("transaction", format(tx));
     }
 
     @PostMapping("/api/transactions/{transactionId}/mark-added")

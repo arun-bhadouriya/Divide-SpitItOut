@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -44,15 +45,20 @@ public class AuthController {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final String ingestEmailDomain;
 
     public AuthController(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
-            JwtService jwtService
+            JwtService jwtService,
+            @Value("${app.ingest.email-domain:ingest.divide.app}") String ingestEmailDomain
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.ingestEmailDomain = ingestEmailDomain == null || ingestEmailDomain.isBlank()
+                ? "ingest.divide.app"
+                : ingestEmailDomain.trim().toLowerCase(Locale.ROOT);
     }
 
     @PostMapping("/register")
@@ -68,6 +74,7 @@ public class AuthController {
         user.setPasswordHash(passwordEncoder.encode(req.password()));
         user.setDefaultCurrency(req.defaultCurrency() != null ? req.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
         user.setAvatarUrl(req.avatarUrl());
+        user.setEmailAlias(generateRandomAlias());
         user = userRepository.save(user);
 
         String token = jwtService.generateToken(user.getId(), user.getEmail());
@@ -93,10 +100,44 @@ public class AuthController {
         String userId = (String) authentication.getPrincipal();
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+        String alias = user.getEmailAlias() != null ? user.getEmailAlias() : "";
+        String ingestEmailAddress = alias.isBlank() ? "" : alias + "@" + ingestEmailDomain;
         return Map.of(
                 "user", user,
-                "hasIngestKey", user.getIngestKeyHash() != null && !user.getIngestKeyHash().isBlank()
+                "hasIngestKey", user.getIngestKeyHash() != null && !user.getIngestKeyHash().isBlank(),
+                "emailAlias", alias,
+                "ingestEmailAddress", ingestEmailAddress,
+                "ingestEmailDomain", ingestEmailDomain
         );
+    }
+
+    @PostMapping("/email-alias")
+    public Map<String, Object> generateEmailAlias(Authentication authentication) {
+        String userId = (String) authentication.getPrincipal();
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+
+        String alias = generateRandomAlias();
+        user.setEmailAlias(alias);
+        userRepository.save(user);
+
+        return Map.of(
+                "emailAlias", alias,
+                "ingestEmailAddress", alias + "@" + ingestEmailDomain,
+                "ingestEmailDomain", ingestEmailDomain
+        );
+    }
+
+    @DeleteMapping("/email-alias")
+    public Map<String, Object> revokeEmailAlias(Authentication authentication) {
+        String userId = (String) authentication.getPrincipal();
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+
+        user.setEmailAlias(null);
+        userRepository.save(user);
+
+        return Map.of("revoked", true);
     }
 
     @PostMapping("/ingest-key")
@@ -124,6 +165,12 @@ public class AuthController {
         userRepository.save(user);
 
         return Map.of("revoked", true);
+    }
+
+    private static String generateRandomAlias() {
+        byte[] randomBytes = new byte[6];
+        SECURE_RANDOM.nextBytes(randomBytes);
+        return "div_" + HexFormat.of().formatHex(randomBytes);
     }
 
     private static String sha256Hex(String input) {

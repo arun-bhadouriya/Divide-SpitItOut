@@ -18,8 +18,10 @@ import {
 } from '../api/client';
 import {
   buildAndroidPairingUrl,
+  downloadApkWithNotifications,
   getAndroidCompanionPref,
   getCompanionApkUrl,
+  getPlayApkUrl,
   setAndroidCompanionPref,
 } from '../utils/androidCompanion';
 import { Modal } from './Modal';
@@ -41,6 +43,8 @@ export function AndroidMicroserviceModal({
 }: AndroidMicroserviceModalProps) {
   const [ingestKey, setIngestKey] = useState<string | null>(() => getStoredIngestKey());
   const [downloadedApk, setDownloadedApk] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -48,6 +52,7 @@ export function AndroidMicroserviceModal({
   const [copiedField, setCopiedField] = useState<'key' | 'url' | 'pair' | null>(null);
 
   const apkUrl = getCompanionApkUrl();
+  const playApkUrl = getPlayApkUrl();
   const apiBase = getTransactionApiBase();
   const pref = getAndroidCompanionPref();
 
@@ -66,6 +71,28 @@ export function AndroidMicroserviceModal({
     setStoredIngestKey(res.ingestKey);
     setIngestKey(res.ingestKey);
     return res.ingestKey;
+  }
+
+  async function handleDownloadApk(url: string, filename: string) {
+    setErrorMsg(null);
+    setDownloadingApk(true);
+    setDownloadProgress(0);
+    setStatusMsg(`Downloading ${filename}...`);
+    try {
+      await downloadApkWithNotifications({
+        url,
+        filename,
+        onProgress: (pct) => setDownloadProgress(pct),
+      });
+      setDownloadedApk(true);
+      setStatusMsg(
+        `${filename} downloaded! Open it from your notification shade or Downloads folder to install.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to download APK');
+    } finally {
+      setDownloadingApk(false);
+    }
   }
 
   async function handlePairApp() {
@@ -182,7 +209,7 @@ export function AndroidMicroserviceModal({
         {/* Step 1 */}
         <div className="card" style={{ padding: '0.9rem 1rem' }}>
           <div className="row-between" style={{ marginBottom: '0.4rem' }}>
-            <strong>1. Install Transaction Listener APK</strong>
+            <strong>1. Install Divide Native Android App (.apk)</strong>
             {downloadedApk && (
               <span className="badge" style={{ background: 'var(--primary-soft)', color: 'var(--primary-dark)' }}>
                 Downloaded
@@ -190,17 +217,32 @@ export function AndroidMicroserviceModal({
             )}
           </div>
           <p className="muted" style={{ margin: '0 0 0.7rem', fontSize: '0.82rem' }}>
-            Download the companion Android microservice (~4 MB). When prompted by Android, allow
-            installing from your browser and tap <strong>Install</strong>.
+            Download the standalone Divide Android app (SMS inbox + push notifications + email
+            capture). When prompted by Android, allow installing from your browser and tap{' '}
+            <strong>Install</strong>.
           </p>
-          <a
-            href={apkUrl}
-            download="divide-transaction-service.apk"
-            className="btn btn-primary btn-full"
-            onClick={() => setDownloadedApk(true)}
-          >
-            <Download size={16} /> Download &amp; Install Microservice (.apk)
-          </a>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-full"
+              disabled={downloadingApk}
+              onClick={() => handleDownloadApk(apkUrl, 'divide-android.apk')}
+            >
+              <Download size={16} />{' '}
+              {downloadingApk
+                ? `Downloading APK${downloadProgress !== null ? ` (${downloadProgress}%)` : '...'}`
+                : 'Download Divide Android (.apk)'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-full"
+              style={{ fontSize: '0.78rem', minHeight: 34 }}
+              disabled={downloadingApk}
+              onClick={() => handleDownloadApk(playApkUrl, 'divide-android-play.apk')}
+            >
+              <Download size={14} /> Download Notification-Only Flavor (No SMS Permission)
+            </button>
+          </div>
         </div>
 
         {/* Step 2 */}

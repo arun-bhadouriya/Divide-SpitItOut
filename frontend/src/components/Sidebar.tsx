@@ -1,6 +1,8 @@
-import { BellRing, LogOut, Plus, Search, Split, X } from 'lucide-react';
+import { BellRing, Download, LogOut, Plus, Search, Split, X } from 'lucide-react';
 import { resolveMediaUrl } from '../api/client';
+import { getDevicePlatform } from '../utils/androidCompanion';
 import type { Group, User } from '../types';
+import { PlatformOsIcon } from './PlatformIcons';
 
 interface SidebarProps {
   user: User;
@@ -18,6 +20,7 @@ interface SidebarProps {
   onLogout: () => void;
   onGroupQueryChange: (q: string) => void;
   onOpenPending: () => void;
+  onOpenMobileApp: () => void;
   onSelectGroup: (groupId: string) => void;
 }
 
@@ -43,8 +46,16 @@ export function Sidebar({
   onLogout,
   onGroupQueryChange,
   onOpenPending,
+  onOpenMobileApp,
   onSelectGroup,
 }: SidebarProps) {
+  const platform = getDevicePlatform();
+  const appLabel =
+    platform === 'android'
+      ? 'Get Android App (.apk)'
+      : platform === 'ios'
+        ? 'Get iPhone App & Shortcuts'
+        : 'Get Mobile App (iOS / Android)';
   return (
     <aside className={`sidebar ${drawerOpen ? 'open' : ''}`}>
       <div className="sidebar-header">
@@ -179,6 +190,21 @@ export function Sidebar({
           <BellRing size={15} /> Detected Debits
         </span>
         <span className="badge">{pendingCount}</span>
+      </button>
+
+      <button
+        type="button"
+        className="btn btn-secondary"
+        style={{ justifyContent: 'space-between' }}
+        onClick={() => {
+          onCloseDrawer();
+          onOpenMobileApp();
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+          <PlatformOsIcon platform={platform} size={15} /> {appLabel}
+        </span>
+        <Download size={14} />
       </button>
 
       <div className="group-list">

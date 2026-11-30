@@ -20,6 +20,7 @@ import java.util.HexFormat;
 import java.util.List;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -157,5 +158,59 @@ class TransactionServiceIntegrationTest {
         mockMvc.perform(post("/api/transactions/" + txId + "/dismiss")
                         .header("Authorization", "Bearer " + userJwt))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void ingestsForwardedEmailsUpdatesTransactionAndListsHistory() throws Exception {
+        Document userDoc = new Document("_id", "user-email-1").append("emailAlias", "div_abc123def456");
+        mongoTemplate.insert(userDoc, "users");
+
+        String emailPayload = """
+                {
+                  "alias": "div_abc123def456",
+                  "from": "alerts@icicibank.com",
+                  "subject": "Transaction Alert",
+                  "htmlBody": "<p>INR 740.00 spent on ICICI Card at <b>Swiggy</b></p>",
+                  "messageId": "<msg-1@icicibank.com>"
+                }
+                """;
+
+        // Wrong worker secret rejected (401)
+        mockMvc.perform(post("/api/transactions/ingest/email")
+                        .header("X-Email-Worker-Secret", "wrong-secret")
+                        .header("X-Email-Alias", "div_abc123def456")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emailPayload))
+                .andExpect(status().isUnauthorized());
+
+        // Valid worker secret + alias succeeds
+        MvcResult res = mockMvc.perform(post("/api/transactions/ingest/email")
+                        .header("X-Email-Worker-Secret", "test-email-worker-secret-123")
+                        .header("X-Email-Alias", "div_abc123def456@ingest.divide.app")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emailPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.ignored").value(false))
+                .andExpect(jsonPath("$.transaction.source").value("EMAIL"))
+                .andExpect(jsonPath("$.transaction.merchant").value("Swiggy"))
+                .andExpect(jsonPath("$.transaction.amountCents").value(74000))
+                .andReturn();
+
+        String txId = objectMapper.readTree(res.getResponse().getContentAsString())
+                .get("transaction").get("id").asText();
+
+        String userJwt = jwtService.generateTestToken("user-email-1");
+        mockMvc.perform(patch("/api/transactions/" + txId)
+                        .header("Authorization", "Bearer " + userJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"merchant\":\"Swiggy Instamart\",\"category\":\"food\",\"amountCents\":75000}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.merchant").value("Swiggy Instamart"))
+                .andExpect(jsonPath("$.transaction.amountCents").value(75000));
+
+        mockMvc.perform(get("/api/transactions?status=PENDING")
+                        .header("Authorization", "Bearer " + userJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.transactions.length()").value(1));
     }
 }

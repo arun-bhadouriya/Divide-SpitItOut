@@ -1,0 +1,16 @@
+{
+  "name": "divide-email-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Free Cloudflare Email Routing Worker that forwards bank/receipt alert emails to Divide transaction-service.",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "postal-mime": "^2.4.0"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}

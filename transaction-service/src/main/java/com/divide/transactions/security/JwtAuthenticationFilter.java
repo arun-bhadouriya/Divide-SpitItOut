@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.bson.Document;
 import org.bson.types.ObjectId;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -21,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -29,10 +31,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final MongoTemplate mongoTemplate;
+    private final String emailWorkerSecret;
 
-    public JwtAuthenticationFilter(JwtService jwtService, MongoTemplate mongoTemplate) {
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            MongoTemplate mongoTemplate,
+            @Value("${app.email-worker.secret:}") String emailWorkerSecret
+    ) {
         this.jwtService = jwtService;
         this.mongoTemplate = mongoTemplate;
+        this.emailWorkerSecret = emailWorkerSecret == null ? "" : emailWorkerSecret.trim();
     }
 
     @Override
@@ -41,8 +49,25 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
+        String workerSecretHeader = request.getHeader("X-Email-Worker-Secret");
+        String emailAliasHeader = request.getHeader("X-Email-Alias");
         String ingestHeader = request.getHeader("X-Ingest-Key");
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+
+        if (!emailWorkerSecret.isEmpty()
+                && workerSecretHeader != null
+                && emailAliasHeader != null
+                && !emailAliasHeader.isBlank()
+                && constantTimeEquals(emailWorkerSecret, workerSecretHeader.trim())) {
+            String alias = emailAliasHeader.trim().toLowerCase(Locale.ROOT);
+            int atIdx = alias.indexOf('@');
+            if (atIdx > 0) {
+                alias = alias.substring(0, atIdx);
+            }
+            authenticateUserByCriteria(Criteria.where("emailAlias").is(alias), "ROLE_INGEST");
+            filterChain.doFilter(request, response);
+            return;
+        }
 
         String rawIngestKey = null;
         if (ingestHeader != null && !ingestHeader.isBlank()) {
@@ -69,29 +94,35 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         if (rawIngestKey != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-            try {
-                String hash = sha256Hex(rawIngestKey);
-                Document userDoc = mongoTemplate.findOne(
-                        Query.query(Criteria.where("ingestKeyHash").is(hash)),
-                        Document.class,
-                        "users"
-                );
-                if (userDoc != null && userDoc.get("_id") != null) {
-                    Object idObj = userDoc.get("_id");
-                    String userId = idObj instanceof ObjectId oid ? oid.toHexString() : String.valueOf(idObj);
-                    UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-                            userId,
-                            null,
-                            List.of(new SimpleGrantedAuthority("ROLE_INGEST"))
-                    );
-                    SecurityContextHolder.getContext().setAuthentication(auth);
-                }
-            } catch (Exception ignored) {
-                SecurityContextHolder.clearContext();
-            }
+            authenticateUserByCriteria(Criteria.where("ingestKeyHash").is(sha256Hex(rawIngestKey)), "ROLE_INGEST");
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void authenticateUserByCriteria(Criteria criteria, String role) {
+        try {
+            Document userDoc = mongoTemplate.findOne(Query.query(criteria), Document.class, "users");
+            if (userDoc != null && userDoc.get("_id") != null) {
+                Object idObj = userDoc.get("_id");
+                String userId = idObj instanceof ObjectId oid ? oid.toHexString() : String.valueOf(idObj);
+                UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                        userId,
+                        null,
+                        List.of(new SimpleGrantedAuthority(role))
+                );
+                SecurityContextHolder.getContext().setAuthentication(auth);
+            }
+        } catch (Exception ignored) {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8)
+        );
     }
 
     private static String sha256Hex(String input) {

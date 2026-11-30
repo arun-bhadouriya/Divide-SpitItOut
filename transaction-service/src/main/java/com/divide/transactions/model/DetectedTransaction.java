@@ -27,6 +27,8 @@ public class DetectedTransaction {
     private String merchant;
     private String category = "general";
     private String source = "ANDROID_NOTIFICATION";
+    private String sender;
+    private String subject;
     private Status status = Status.PENDING;
     private String addedGroupId;
 
@@ -59,6 +61,12 @@ public class DetectedTransaction {
 
     public String getSource() { return source; }
     public void setSource(String source) { this.source = source; }
+
+    public String getSender() { return sender; }
+    public void setSender(String sender) { this.sender = sender; }
+
+    public String getSubject() { return subject; }
+    public void setSubject(String subject) { this.subject = subject; }
 
     public Status getStatus() { return status; }
     public void setStatus(Status status) { this.status = status; }

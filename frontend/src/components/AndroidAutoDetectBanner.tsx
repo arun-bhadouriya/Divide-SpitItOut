@@ -1,4 +1,9 @@
-import { Smartphone, X } from 'lucide-react';
+import { useState } from 'react';
+import { BellRing, Download, Smartphone, X } from 'lucide-react';
+import {
+  downloadApkWithNotifications,
+  getCompanionApkUrl,
+} from '../utils/androidCompanion';
 
 interface AndroidAutoDetectBannerProps {
   onEnableNow: () => void;
@@ -9,11 +14,31 @@ export function AndroidAutoDetectBanner({
   onEnableNow,
   onEnableLater,
 }: AndroidAutoDetectBannerProps) {
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function handleQuickDownload() {
+    setDownloading(true);
+    setProgress(0);
+    setNotice('Downloading Divide Android App (.apk)...');
+    try {
+      await downloadApkWithNotifications({
+        url: getCompanionApkUrl(),
+        filename: 'divide-android.apk',
+        onProgress: (pct) => setProgress(pct),
+      });
+      setNotice('Download complete! Tap the APK in your notification shade or Downloads folder to install.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <div
       className="card"
       role="region"
-      aria-label="Enable Android transaction auto-detection"
+      aria-label="Download Divide Android app or enable auto-detection"
       style={{
         marginBottom: '1rem',
         background: 'linear-gradient(135deg, #ecfdf5 0%, #f0fdfa 100%)',
@@ -29,7 +54,7 @@ export function AndroidAutoDetectBanner({
           gap: '0.75rem',
         }}
       >
-        <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'flex-start' }}>
+        <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'flex-start', flex: 1 }}>
           <div
             style={{
               width: 34,
@@ -44,23 +69,59 @@ export function AndroidAutoDetectBanner({
           >
             <Smartphone size={18} />
           </div>
-          <div>
+          <div style={{ flex: 1 }}>
             <strong style={{ fontSize: '0.95rem' }}>
-              Auto-detect UPI &amp; bank debits?
+              Get the Divide Android App for SMS &amp; UPI Auto-Detection
             </strong>
             <p className="muted" style={{ margin: '0.2rem 0 0.65rem', fontSize: '0.82rem' }}>
-              Install Divide&apos;s lightweight Android Transaction Service to capture payment
-              alerts in the background. You can also enable this anytime later from Detected
-              Debits or Profile.
+              Download our native Android APK to track bank SMS, push notifications, and email
+              receipts automatically, or open Setup to pair an existing install.
             </p>
+
+            {notice && (
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  marginBottom: '0.6rem',
+                  padding: '0.45rem 0.65rem',
+                  borderRadius: 8,
+                  background: '#ffffff',
+                  border: '1px solid #99f6e4',
+                  fontSize: '0.78rem',
+                  color: 'var(--primary-dark)',
+                }}
+              >
+                <BellRing size={14} />
+                <span>
+                  {notice}
+                  {downloading && progress !== null ? ` (${progress}%)` : ''}
+                </span>
+              </div>
+            )}
+
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
               <button
                 type="button"
                 className="btn btn-primary"
                 style={{ minHeight: 34, padding: '0.35rem 0.8rem', fontSize: '0.82rem' }}
+                disabled={downloading}
+                onClick={handleQuickDownload}
+              >
+                <Download size={14} />{' '}
+                {downloading
+                  ? `Downloading${progress !== null ? ` ${progress}%` : '...'}`
+                  : 'Download Android App (.apk)'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ minHeight: 34, padding: '0.35rem 0.8rem', fontSize: '0.82rem' }}
                 onClick={onEnableNow}
               >
-                Enable Now
+                Setup &amp; Pair
               </button>
               <button
                 type="button"
@@ -68,7 +129,7 @@ export function AndroidAutoDetectBanner({
                 style={{ minHeight: 34, padding: '0.35rem 0.8rem', fontSize: '0.82rem' }}
                 onClick={onEnableLater}
               >
-                Enable Later
+                Later
               </button>
             </div>
           </div>

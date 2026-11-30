@@ -11,6 +11,8 @@ spring:
 app:
   jwt:
     secret: ${JWT_SECRET:change-me-to-a-long-random-secret-key-at-least-32-chars}
+  email-worker:
+    secret: ${EMAIL_WORKER_SECRET:}
   cors:
     allowed-origins: ${CORS_ORIGINS:http://localhost:5173,http://localhost:3000}
     allow-localhost-patterns: ${CORS_ALLOW_LOCALHOST:true}

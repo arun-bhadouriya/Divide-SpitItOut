@@ -7,5 +7,7 @@ de:
 app:
   jwt:
     secret: test-jwt-secret-key-at-least-32-characters-long
+  email-worker:
+    secret: test-email-worker-secret-123
   cors:
     allowed-origins: http://localhost:5173

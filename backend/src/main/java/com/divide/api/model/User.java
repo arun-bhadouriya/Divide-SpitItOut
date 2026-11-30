@@ -26,6 +26,10 @@ public class User {
     @Indexed(sparse = true)
     private String ingestKeyHash;
 
+    @JsonIgnore
+    @Indexed(sparse = true)
+    private String emailAlias;
+
     private String avatarUrl;
 
     private String defaultCurrency = "USD";
@@ -51,6 +55,9 @@ public class User {
 
     public String getIngestKeyHash() { return ingestKeyHash; }
     public void setIngestKeyHash(String ingestKeyHash) { this.ingestKeyHash = ingestKeyHash; }
+
+    public String getEmailAlias() { return emailAlias; }
+    public void setEmailAlias(String emailAlias) { this.emailAlias = emailAlias; }
 
     public String getAvatarUrl() { return avatarUrl; }
     public void setAvatarUrl(String avatarUrl) { this.avatarUrl = avatarUrl; }

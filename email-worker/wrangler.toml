@@ -1,0 +1,10 @@
+name = "divide-email-worker"
+main = "src/worker.js"
+compatibility_date = "2025-02-01"
+
+[vars]
+# Public URL of your deployed transaction-service (without trailing slash)
+TRANSACTION_SERVICE_URL = "https://your-transaction-service.example.com"
+
+# Set EMAIL_WORKER_SECRET as a Cloudflare Worker secret:
+#   wrangler secret put EMAIL_WORKER_SECRET

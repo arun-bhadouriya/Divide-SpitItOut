@@ -15,6 +15,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-replace-with-a-secure-32-plus-char-secret-for-docker}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      INGEST_EMAIL_DOMAIN: ${INGEST_EMAIL_DOMAIN:-ingest.divide.app}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     depends_on:
       - mongodb
@@ -26,6 +27,7 @@ services:
     environment:
       MONGODB_URI: mongodb://mongodb:27017/divide
       JWT_SECRET: ${JWT_SECRET:-replace-with-a-secure-32-plus-char-secret-for-docker}
+      EMAIL_WORKER_SECRET: ${EMAIL_WORKER_SECRET:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
     depends_on:
       - mongodb

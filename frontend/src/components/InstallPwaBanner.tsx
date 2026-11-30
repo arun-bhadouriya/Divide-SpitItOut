@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { Download, X } from 'lucide-react';
+import {
+  downloadApkWithNotifications,
+  getCompanionApkUrl,
+  getDevicePlatform,
+} from '../utils/androidCompanion';
+import { PlatformOsIcon } from './PlatformIcons';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -9,7 +15,9 @@ interface BeforeInstallPromptEvent extends Event {
 export function InstallPwaBanner() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isIosHintVisible, setIsIosHintVisible] = useState(false);
+  const [isAndroidFallbackVisible, setIsAndroidFallbackVisible] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const platform = getDevicePlatform();
 
   useEffect(() => {
     const isStandalone =
@@ -24,14 +32,14 @@ export function InstallPwaBanner() {
     };
     window.addEventListener('beforeinstallprompt', handler);
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    const isIos = /iphone|ipad|ipod/.test(ua);
-    if (isIos) {
+    if (platform === 'ios') {
       setIsIosHintVisible(true);
+    } else if (platform === 'android') {
+      setIsAndroidFallbackVisible(true);
     }
 
     return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
+  }, [platform]);
 
   if (dismissed) return null;
 
@@ -39,15 +47,33 @@ export function InstallPwaBanner() {
     return (
       <div className="install-banner">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-          <Smartphone size={18} />
+          <PlatformOsIcon platform={platform} size={18} />
           <div>
-            <strong style={{ fontSize: '0.85rem' }}>Install Divide</strong>
+            <strong style={{ fontSize: '0.85rem' }}>
+              {platform === 'android' ? 'Install Divide for Android' : 'Install Divide'}
+            </strong>
             <div style={{ fontSize: '0.75rem', opacity: 0.9 }}>
-              Add to your home screen for instant access
+              {platform === 'android'
+                ? 'Install PWA or download the native Android APK for SMS tracking'
+                : 'Add to your home screen for instant access'}
             </div>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          {platform === 'android' && (
+            <button
+              type="button"
+              className="btn install-btn"
+              onClick={() =>
+                downloadApkWithNotifications({
+                  url: getCompanionApkUrl(),
+                  filename: 'divide-android.apk',
+                })
+              }
+            >
+              <Download size={14} /> APK
+            </button>
+          )}
           <button
             type="button"
             className="btn install-btn"
@@ -74,11 +100,44 @@ export function InstallPwaBanner() {
     );
   }
 
+  if (isAndroidFallbackVisible) {
+    return (
+      <div className="install-banner">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
+          <PlatformOsIcon platform="android" size={16} />
+          <span>Get the native Android app for automatic SMS &amp; UPI expense capture</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          <button
+            type="button"
+            className="btn install-btn"
+            onClick={() =>
+              downloadApkWithNotifications({
+                url: getCompanionApkUrl(),
+                filename: 'divide-android.apk',
+              })
+            }
+          >
+            <Download size={14} /> Get APK
+          </button>
+          <button
+            type="button"
+            className="install-close"
+            onClick={() => setDismissed(true)}
+            aria-label="Dismiss Android app banner"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (isIosHintVisible) {
     return (
       <div className="install-banner">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
-          <Smartphone size={16} />
+          <PlatformOsIcon platform="ios" size={16} />
           <span>
             Install on iPhone: tap <strong>Share</strong> → <strong>Add to Home Screen</strong>
           </span>

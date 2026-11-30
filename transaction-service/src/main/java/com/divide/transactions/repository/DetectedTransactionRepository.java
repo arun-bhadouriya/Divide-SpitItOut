@@ -13,6 +13,13 @@ public interface DetectedTransactionRepository extends MongoRepository<DetectedT
             DetectedTransaction.Status status
     );
 
+    List<DetectedTransaction> findTop100ByUserIdOrderByCreatedAtDesc(String userId);
+
+    List<DetectedTransaction> findTop100ByUserIdAndStatusOrderByCreatedAtDesc(
+            String userId,
+            DetectedTransaction.Status status
+    );
+
     Optional<DetectedTransaction> findByIdAndUserId(String id, String userId);
 
     Optional<DetectedTransaction> findFirstByUserIdAndFingerprintAndCreatedAtAfterOrderByCreatedAtDesc(
