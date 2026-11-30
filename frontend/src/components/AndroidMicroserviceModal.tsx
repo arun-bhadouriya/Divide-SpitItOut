@@ -12,6 +12,7 @@ import {
 import {
   api,
   ApiError,
+  getCoreApiBase,
   getStoredIngestKey,
   getTransactionApiBase,
   setStoredIngestKey,
@@ -106,6 +107,7 @@ export function AndroidMicroserviceModal({
       const pairingUrl = buildAndroidPairingUrl({
         apiUrl: apiBase,
         ingestKey: key,
+        coreApiUrl: getCoreApiBase(),
         webUrl: window.location.origin,
         userName,
       });
@@ -176,6 +178,7 @@ export function AndroidMicroserviceModal({
     ? buildAndroidPairingUrl({
         apiUrl: apiBase,
         ingestKey,
+        coreApiUrl: getCoreApiBase(),
         webUrl: window.location.origin,
         userName,
       })

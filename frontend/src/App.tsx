@@ -13,6 +13,7 @@ import {
 import {
   api,
   ApiError,
+  getCoreApiBase,
   getStoredIngestKey,
   getStoredToken,
   getTransactionApiBase,
@@ -198,6 +199,7 @@ export function App() {
             const pairUrl = buildAndroidPairingUrl({
               apiUrl: getTransactionApiBase(),
               ingestKey: res.ingestKey,
+              coreApiUrl: getCoreApiBase(),
               webUrl: window.location.origin,
               userName: authenticatedUser.name,
             });

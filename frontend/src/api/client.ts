@@ -66,6 +66,10 @@ export function clearPwaIngestQueue(): void {
   }
 }
 
+export function getCoreApiBase(): string {
+  return API_BASE || window.location.origin;
+}
+
 export function getTransactionApiBase(): string {
   return TRANSACTION_API_BASE || window.location.origin;
 }

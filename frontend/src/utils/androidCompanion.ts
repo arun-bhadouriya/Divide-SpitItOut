@@ -75,10 +75,14 @@ export function buildAndroidPairingUrl(params: {
   ingestKey: string;
   webUrl?: string;
   userName?: string;
+  coreApiUrl?: string;
 }): string {
   const qs = new URLSearchParams();
   qs.set('apiUrl', params.apiUrl.replace(/\/+$/, ''));
   qs.set('ingestKey', params.ingestKey);
+  if (params.coreApiUrl) {
+    qs.set('coreApiUrl', params.coreApiUrl.replace(/\/+$/, ''));
+  }
   if (params.webUrl) {
     qs.set('webUrl', params.webUrl);
   }
